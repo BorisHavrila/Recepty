@@ -1178,6 +1178,27 @@ const CATEGORIES = ['Všetky', 'Raňajky', 'Polievky', 'Hlavné jedlá', 'Dezert
 const DIFFICULTIES = ['Ľahká', 'Stredná', 'Náročná'];
 const UNITS = ['g', 'kg', 'ml', 'l', 'ks', 'PL', 'ČL', 'strúčiky', 'štipka'];
 
+function DifficultyIcons({ difficulty }) {
+  const level = DIFFICULTIES.indexOf(difficulty) + 1;
+  if (level === 0) {
+    return <span>Náročnosť: {difficulty || 'neznáma'}</span>;
+  }
+
+  const label = `Náročnosť: ${difficulty}`;
+  return (
+    <span className="inline-flex items-center gap-0.5" role="img" aria-label={label} title={label}>
+      {DIFFICULTIES.map((value, index) => (
+        <ChefHat
+          key={value}
+          aria-hidden="true"
+          className={`h-4 w-4 ${index < level ? 'text-amber-700' : 'text-slate-400'}`}
+          strokeWidth={2.5}
+        />
+      ))}
+    </span>
+  );
+}
+
 const SAMPLE_IMAGES = [
   'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=1000&q=80',
   'https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=1000&q=80',
@@ -1264,7 +1285,6 @@ export default function App() {
     () => window.history.state?.recipeAppNavigation?.servings || 4
   );
   const [checkedIngredients, setCheckedIngredients] = useState({});
-  const [activeRecipeTab, setActiveRecipeTab] = useState('main');
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingRecipeId, setEditingRecipeId] = useState(null);
@@ -1312,7 +1332,6 @@ export default function App() {
       setSelectedRecipeId(navigation.recipeId);
       setDetailServings(navigation.servings || 4);
       setCheckedIngredients({});
-      setActiveRecipeTab('main');
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -1516,7 +1535,6 @@ export default function App() {
     navigateTo('recipes', recipe);
     setDetailServings(recipe.servings || 4);
     setCheckedIngredients({});
-    setActiveRecipeTab('main');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -2227,8 +2245,8 @@ export default function App() {
                       <span>Recept týždňa</span>
                     </span>
                   )}
-                  <span className="rounded-full bg-white/20 px-3 py-1 text-xs font-medium backdrop-blur-sm">
-                    Náročnosť: {selectedRecipe.difficulty}
+                  <span className="inline-flex rounded-full bg-white/95 px-3 py-1 text-xs font-medium text-slate-700">
+                    <DifficultyIcons difficulty={selectedRecipe.difficulty} />
                   </span>
                 </div>
 
@@ -2312,136 +2330,122 @@ export default function App() {
                   : selectedRecipe.steps?.side || [];
 
                 const hasSideSection = sideIngs.length > 0 || sideSteps.length > 0;
-                const currentIngs =
-                  activeRecipeTab === 'side' && hasSideSection ? sideIngs : mainIngs;
-                const currentSteps =
-                  activeRecipeTab === 'side' && hasSideSection ? sideSteps : mainSteps;
+                const sections = [
+                  { id: 'main', label: 'Hlavné jedlo', ingredients: mainIngs, steps: mainSteps },
+                  ...(hasSideSection
+                    ? [{ id: 'side', label: 'Príloha / Doplnok', ingredients: sideIngs, steps: sideSteps }]
+                    : [])
+                ];
 
                 return (
-                  <div className="mt-6">
-                    {hasSideSection && (
-                      <div className="mb-6 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setActiveRecipeTab('main')}
-                          className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-                            activeRecipeTab === 'main'
-                              ? 'bg-amber-500 text-white shadow-sm'
-                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                          }`}
-                        >
-                          Hlavné jedlo
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveRecipeTab('side')}
-                          className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-                            activeRecipeTab === 'side'
-                              ? 'bg-amber-500 text-white shadow-sm'
-                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                          }`}
-                        >
-                          Príloha / Doplnok
-                        </button>
-                      </div>
-                    )}
+                  <div className="mt-6 space-y-8">
+                    {sections.map((section) => (
+                      <section key={section.id}>
+                        {hasSideSection && (
+                          <h2 className="mb-4 text-xl font-bold text-slate-900">{section.label}</h2>
+                        )}
+                        <div className="grid gap-8 lg:grid-cols-12">
+                          {(section.id === 'main' || section.ingredients.length > 0) && (
+                            <div className="lg:col-span-5">
+                              <div className="rounded-2xl border border-amber-200/70 bg-amber-50/75 p-5">
+                                <h3 className="flex items-center justify-between text-lg font-bold text-slate-900">
+                                  <span>Ingrediencie</span>
+                                  <span className="text-xs font-medium text-amber-800">
+                                    Pre {detailServings} osôb
+                                  </span>
+                                </h3>
+                                <p className="mt-1 text-xs text-slate-500">
+                                  Kliknutím si suroviny môžete odškrtávať počas varenia.
+                                </p>
 
-                    <div className="grid gap-8 lg:grid-cols-12">
-                      <div className="lg:col-span-5">
-                        <div className="rounded-2xl border border-amber-200/70 bg-amber-50/75 p-5">
-                          <h2 className="flex items-center justify-between text-lg font-bold text-slate-900">
-                            <span>Ingrediencie</span>
-                            <span className="text-xs font-medium text-amber-800">
-                              Pre {detailServings} osôb
-                            </span>
-                          </h2>
-                          <p className="mt-1 text-xs text-slate-500">
-                            Kliknutím si suroviny môžete odškrtávať počas varenia.
-                          </p>
+                                <ul className="mt-4 space-y-2.5">
+                                  {section.ingredients.map((ing, idx) => {
+                                    const checkKey = `${selectedRecipe.id}-${section.id}-${ing.id || idx}`;
+                                    const isChecked = Boolean(checkedIngredients[checkKey]);
+                                    const scaledAmt = formatScaledAmount(
+                                      ing.amount,
+                                      selectedRecipe.servings || 4,
+                                      detailServings
+                                    );
 
-                          <ul className="mt-4 space-y-2.5">
-                            {currentIngs.map((ing, idx) => {
-                              const checkKey = `${selectedRecipe.id}-${activeRecipeTab}-${ing.id || idx}`;
-                              const isChecked = Boolean(checkedIngredients[checkKey]);
-                              const scaledAmt = formatScaledAmount(
-                                ing.amount,
-                                selectedRecipe.servings || 4,
-                                detailServings
-                              );
-
-                              return (
-                                <li key={ing.id || idx}>
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleCheckedIngredient(checkKey)}
-                                    className={`flex w-full items-start gap-3 rounded-xl border p-2.5 text-left text-sm transition ${
-                                      isChecked
-                                        ? 'border-emerald-200 bg-emerald-50/70 text-slate-400 line-through'
-                                        : 'border-white bg-white text-slate-800 shadow-2xs hover:border-amber-200'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
-                                        isChecked
-                                          ? 'border-emerald-500 bg-emerald-500 text-white'
-                                          : 'border-slate-300 bg-white'
-                                      }`}
-                                    >
-                                      {isChecked && <Check className="h-3.5 w-3.5" />}
-                                    </span>
-                                    <span>
-                                      {scaledAmt ? (
-                                        <strong className="font-semibold text-slate-900">
-                                          {scaledAmt} {ing.unit || ''}{' '}
-                                        </strong>
-                                      ) : null}
-                                      <span>{ing.name}</span>
-                                    </span>
-                                  </button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </div>
-                      </div>
-
-                      <div className="lg:col-span-7">
-                        <h2 className="text-xl font-bold text-slate-900">
-                          Postup prípravy
-                        </h2>
-                        <ol className="mt-4 space-y-5">
-                          {currentSteps.map((step, index) => (
-                            <li
-                              key={step.id || index}
-                              className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs"
-                            >
-                              <div className="flex items-start gap-3.5">
-                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500 text-sm font-bold text-white">
-                                  {index + 1}
-                                </span>
-                                <div className="flex-1 space-y-3">
-                                  <p className="text-sm leading-relaxed text-slate-700 sm:text-base">
-                                    {step.text}
-                                  </p>
-                                  {Array.isArray(step.photos) && step.photos.length > 0 && (
-                                    <div className="grid gap-3 sm:grid-cols-2">
-                                      {step.photos.map((photoUrl, pIdx) => (
-                                        <img
-                                          key={pIdx}
-                                          src={photoUrl}
-                                          alt={`Krok ${index + 1} - foto ${pIdx + 1}`}
-                                          className="h-44 w-full rounded-xl object-cover shadow-2xs"
-                                        />
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
+                                    return (
+                                      <li key={ing.id || idx}>
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleCheckedIngredient(checkKey)}
+                                          className={`flex w-full items-start gap-3 rounded-xl border p-2.5 text-left text-sm transition ${
+                                            isChecked
+                                              ? 'border-emerald-200 bg-emerald-50/70 text-slate-400 line-through'
+                                              : 'border-white bg-white text-slate-800 shadow-2xs hover:border-amber-200'
+                                          }`}
+                                        >
+                                          <span
+                                            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                                              isChecked
+                                                ? 'border-emerald-500 bg-emerald-500 text-white'
+                                                : 'border-slate-300 bg-white'
+                                            }`}
+                                          >
+                                            {isChecked && <Check className="h-3.5 w-3.5" />}
+                                          </span>
+                                          <span>
+                                            {scaledAmt ? (
+                                              <strong className="font-semibold text-slate-900">
+                                                {scaledAmt} {ing.unit || ''}{' '}
+                                              </strong>
+                                            ) : null}
+                                            <span>{ing.name}</span>
+                                          </span>
+                                        </button>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
                               </div>
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    </div>
+                            </div>
+                          )}
+
+                          {(section.id === 'main' || section.steps.length > 0) && (
+                            <div className="lg:col-span-7">
+                              <h3 className="text-xl font-bold text-slate-900">
+                                Postup prípravy
+                              </h3>
+                              <ol className="mt-4 space-y-5">
+                                {section.steps.map((step, index) => (
+                                  <li
+                                    key={step.id || index}
+                                    className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs"
+                                  >
+                                    <div className="flex items-start gap-3.5">
+                                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500 text-sm font-bold text-white">
+                                        {index + 1}
+                                      </span>
+                                      <div className="flex-1 space-y-3">
+                                        <p className="text-sm leading-relaxed text-slate-700 sm:text-base">
+                                          {step.text}
+                                        </p>
+                                        {Array.isArray(step.photos) && step.photos.length > 0 && (
+                                          <div className="grid gap-3 sm:grid-cols-2">
+                                            {step.photos.map((photoUrl, pIdx) => (
+                                              <img
+                                                key={pIdx}
+                                                src={photoUrl}
+                                                alt={`Krok ${index + 1} - foto ${pIdx + 1}`}
+                                                className="h-44 w-full rounded-xl object-cover shadow-2xs"
+                                              />
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </li>
+                                ))}
+                              </ol>
+                            </div>
+                          )}
+                        </div>
+                      </section>
+                    ))}
                   </div>
                 );
               })()}
@@ -2480,8 +2484,8 @@ export default function App() {
                         <span className="rounded-full bg-amber-100 px-2.5 py-1 text-amber-800">
                           {recipeOfTheWeek.category}
                         </span>
-                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-600">
-                          {recipeOfTheWeek.difficulty}
+                        <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-slate-600">
+                          <DifficultyIcons difficulty={recipeOfTheWeek.difficulty} />
                         </span>
                       </div>
 
@@ -2751,7 +2755,7 @@ export default function App() {
                         <div className="flex flex-1 flex-col justify-between p-5">
                           <div>
                             <div className="flex items-center justify-between text-xs text-slate-500">
-                              <span>{recipe.difficulty}</span>
+                              <DifficultyIcons difficulty={recipe.difficulty} />
                               <span>{recipe.likes || 0} páči sa</span>
                             </div>
 
