@@ -1858,7 +1858,7 @@ export default function App() {
       encodeURIComponent(JSON.stringify(recipes, null, 2));
     const dlAnchor = document.createElement('a');
     dlAnchor.setAttribute('href', dataStr);
-    dlAnchor.setAttribute('download', 'domaca-kucharka-recepty.json');
+    dlAnchor.setAttribute('download', 'domace-recepty.json');
     document.body.appendChild(dlAnchor);
     dlAnchor.click();
     dlAnchor.remove();
@@ -2003,7 +2003,7 @@ export default function App() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xl font-bold tracking-tight text-slate-900">
-                  Domáca kuchárka
+                  Domáce recepty
                 </span>
               </div>
               <p className="text-xs text-slate-500">
@@ -2799,7 +2799,7 @@ export default function App() {
       <footer className="relative z-10 mt-12 border-t border-slate-200/80 bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-5 text-xs text-slate-600 sm:flex-row sm:px-6">
           <div>
-            <strong>Domáca kuchárka</strong>{' '}
+            <strong>Domáce recepty</strong>{' '}
             <span
               className="inline-flex text-base"
               role="img"
