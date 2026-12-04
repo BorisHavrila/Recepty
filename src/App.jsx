@@ -218,7 +218,7 @@ const SEASON_THEMES = {
   winter: {
     id: 'winter',
     label: 'Zima (Modrá, stromčeky & sánky)',
-    badgeEmoji: '🛷',
+    badgeEmoji: '❄️',
     bgStyle: {
       backgroundColor: '#bae6fd',
       backgroundImage: `
@@ -1242,12 +1242,14 @@ export default function App() {
     }
   });
 
-  const [activeTab, setActiveTab] = useState('recipes');
+  const [activeTab, setActiveTab] = useState(
+    () => window.history.state?.recipeAppNavigation?.tab || 'recipes'
+  );
   const [selectedCategory, setSelectedCategory] = useState('Všetky');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSmartTags, setSelectedSmartTags] = useState([]);
   const [smartMatchMode, setSmartMatchMode] = useState('any');
-  const [isSmartFilterOpen, setIsSmartFilterOpen] = useState(true);
+  const [isSmartFilterOpen, setIsSmartFilterOpen] = useState(false);
   const [sortBy, setSortBy] = useState('newest');
 
   const [isAdmin, setIsAdmin] = useState(false);
@@ -1255,8 +1257,12 @@ export default function App() {
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminLoginError, setAdminLoginError] = useState('');
 
-  const [selectedRecipeId, setSelectedRecipeId] = useState(null);
-  const [detailServings, setDetailServings] = useState(4);
+  const [selectedRecipeId, setSelectedRecipeId] = useState(
+    () => window.history.state?.recipeAppNavigation?.recipeId ?? null
+  );
+  const [detailServings, setDetailServings] = useState(
+    () => window.history.state?.recipeAppNavigation?.servings || 4
+  );
   const [checkedIngredients, setCheckedIngredients] = useState({});
   const [activeRecipeTab, setActiveRecipeTab] = useState('main');
 
@@ -1291,6 +1297,40 @@ export default function App() {
   // Automatický výpočet sezónnej témy podľa aktuálneho dátumu
   const activeSeasonId = useMemo(() => detectSeasonTheme(new Date()), []);
   const activeSeason = SEASON_THEMES[activeSeasonId] || SEASON_THEMES.winter;
+
+  useEffect(() => {
+    if (!window.history.state?.recipeAppNavigation) {
+      window.history.replaceState(
+        { ...window.history.state, recipeAppNavigation: { tab: 'recipes', recipeId: null, servings: 4 } },
+        ''
+      );
+    }
+
+    const handlePopState = (event) => {
+      const navigation = event.state?.recipeAppNavigation || { tab: 'recipes', recipeId: null, servings: 4 };
+      setActiveTab(navigation.tab);
+      setSelectedRecipeId(navigation.recipeId);
+      setDetailServings(navigation.servings || 4);
+      setCheckedIngredients({});
+      setActiveRecipeTab('main');
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateTo = (tab, recipe = null, replace = false) => {
+    const navigation = { tab, recipeId: recipe?.id ?? null, servings: recipe?.servings || 4 };
+    const current = window.history.state?.recipeAppNavigation;
+    const historyState = { ...window.history.state, recipeAppNavigation: navigation };
+    if (replace || (current?.tab === tab && current?.recipeId === navigation.recipeId)) {
+      window.history.replaceState(historyState, '');
+    } else {
+      window.history.pushState(historyState, '');
+    }
+    setActiveTab(tab);
+    setSelectedRecipeId(navigation.recipeId);
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -1394,6 +1434,7 @@ export default function App() {
       showToast('Nie sú žiadne recepty na preklopenie.');
       return;
     }
+    if (!window.confirm('Naozaj chcete preklopiť aktuálne recepty do databázy Supabase? Existujúce recepty s rovnakým ID sa prepíšu.')) return;
 
     setIsSyncingDb(true);
     try {
@@ -1472,7 +1513,7 @@ export default function App() {
   }, [recipes, selectedCategory, searchQuery, selectedSmartTags, smartMatchMode, sortBy]);
 
   const openRecipeDetail = (recipe) => {
-    setSelectedRecipeId(recipe.id);
+    navigateTo('recipes', recipe);
     setDetailServings(recipe.servings || 4);
     setCheckedIngredients({});
     setActiveRecipeTab('main');
@@ -1715,7 +1756,7 @@ export default function App() {
 
     setRecipes(updatedRecipes);
     setEditorOpen(false);
-    setSelectedRecipeId(recipePayload.id);
+    navigateTo(activeTab, recipePayload);
     setDetailServings(recipePayload.servings);
 
     if (isSupabaseConfigured && supabase) {
@@ -1761,7 +1802,7 @@ export default function App() {
 
     setRecipes((prev) => prev.filter((r) => r.id !== recipeId));
     if (selectedRecipeId === recipeId) {
-      setSelectedRecipeId(null);
+      navigateTo(activeTab, null, true);
     }
 
     if (isSupabaseConfigured && supabase) {
@@ -1787,8 +1828,9 @@ export default function App() {
 
   const handleResetDemoRecipes = () => {
     if (!isAdmin) return;
+    if (!window.confirm('Naozaj chcete obnoviť 13 ukážkových receptov? Aktuálny zoznam a jeho lokálna kópia sa prepíšu. Recepty v Supabase sa nezmenia.')) return;
     setRecipes(INITIAL_RECIPES);
-    setSelectedRecipeId(null);
+    navigateTo(activeTab, null, true);
     showToast('Obnovených 13 prednastavených receptov.');
   };
 
@@ -1798,7 +1840,7 @@ export default function App() {
       encodeURIComponent(JSON.stringify(recipes, null, 2));
     const dlAnchor = document.createElement('a');
     dlAnchor.setAttribute('href', dataStr);
-    dlAnchor.setAttribute('download', 'moja-kucharka-recepty.json');
+    dlAnchor.setAttribute('download', 'domaca-kucharka-recepty.json');
     document.body.appendChild(dlAnchor);
     dlAnchor.click();
     dlAnchor.remove();
@@ -1934,10 +1976,7 @@ export default function App() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <button
             type="button"
-            onClick={() => {
-              setSelectedRecipeId(null);
-              setActiveTab('recipes');
-            }}
+            onClick={() => navigateTo('recipes')}
             className="flex items-center gap-3 text-left group"
           >
             <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500 text-white shadow-sm transition group-hover:scale-105 group-hover:bg-amber-600">
@@ -1946,11 +1985,7 @@ export default function App() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xl font-bold tracking-tight text-slate-900">
-                  Moja Kuchárka
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
-                  <span>{activeSeason.badgeEmoji}</span>
-                  <span>{activeSeason.label}</span>
+                  Domáca kuchárka
                 </span>
               </div>
               <p className="text-xs text-slate-500">
@@ -1962,10 +1997,7 @@ export default function App() {
           <nav className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
             <button
               type="button"
-              onClick={() => {
-                setSelectedRecipeId(null);
-                setActiveTab('recipes');
-              }}
+              onClick={() => navigateTo('recipes')}
               className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
                 activeTab === 'recipes' && !selectedRecipe
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -1977,10 +2009,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setSelectedRecipeId(null);
-                setActiveTab('tips');
-              }}
+              onClick={() => navigateTo('tips')}
               className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
                 activeTab === 'tips'
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -2092,7 +2121,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => setActiveTab('recipes')}
+                onClick={() => navigateTo('recipes')}
                 className="inline-flex items-center gap-1.5 self-start rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800"
               >
                 <ArrowLeft className="h-4 w-4" />
@@ -2158,7 +2187,7 @@ export default function App() {
               <div className="absolute left-4 top-4 flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedRecipeId(null)}
+                  onClick={() => navigateTo('recipes')}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white/95 px-3.5 py-2 text-sm font-semibold text-slate-900 shadow-md backdrop-blur-sm transition hover:bg-white"
                 >
                   <ArrowLeft className="h-4 w-4" />
@@ -2531,127 +2560,117 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {CATEGORIES.map((cat) => {
-                  const active = selectedCategory === cat;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`rounded-xl px-3.5 py-1.5 text-sm font-medium transition ${
-                        active
-                          ? 'bg-amber-500 text-white shadow-xs'
-                          : 'bg-white text-slate-700 border border-slate-200/80 hover:bg-slate-50'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Smart Filter podľa hlavných surovín */}
-              <div className="rounded-2xl border border-amber-200/80 bg-amber-50/75 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsSmartFilterOpen((o) => !o)}
-                    className="flex items-center gap-2 text-left text-sm font-bold text-slate-900"
-                  >
-                    <Filter className="h-4 w-4 text-amber-600" />
-                    <span>Smart Filter podľa hlavných surovín</span>
-                    {selectedSmartTags.length > 0 && (
-                      <span className="rounded-full bg-amber-500 px-2 py-0.5 text-xs font-bold text-white">
-                        {selectedSmartTags.length}
-                      </span>
-                    )}
-                  </button>
-
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    {selectedSmartTags.length > 1 && (
-                      <div className="flex items-center rounded-lg border border-amber-200 bg-white p-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setSmartMatchMode('any')}
-                          className={`rounded-md px-2 py-1 font-medium ${
-                            smartMatchMode === 'any'
-                              ? 'bg-amber-500 text-white'
-                              : 'text-slate-600'
-                          }`}
-                        >
-                          Aspoň jedna
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSmartMatchMode('all')}
-                          className={`rounded-md px-2 py-1 font-medium ${
-                            smartMatchMode === 'all'
-                              ? 'bg-amber-500 text-white'
-                              : 'text-slate-600'
-                          }`}
-                        >
-                          Všetky zvolené
-                        </button>
-                      </div>
-                    )}
-
-                    {selectedSmartTags.length > 0 && (
+              <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  {CATEGORIES.map((cat) => {
+                    const active = selectedCategory === cat;
+                    return (
                       <button
+                        key={cat}
                         type="button"
-                        onClick={() => setSelectedSmartTags([])}
-                        className="font-semibold text-amber-700 hover:underline"
+                        onClick={() => setSelectedCategory(cat)}
+                        className={`rounded-xl px-3.5 py-1.5 text-sm font-medium transition ${
+                          active
+                            ? 'bg-amber-500 text-white shadow-xs'
+                            : 'bg-white text-slate-700 border border-slate-200/80 hover:bg-slate-50'
+                        }`}
                       >
-                        Zrušiť výber
+                        {cat}
                       </button>
-                    )}
-                  </div>
+                    );
+                  })}
                 </div>
-
+                <button
+                  type="button"
+                  onClick={() => setIsSmartFilterOpen((o) => !o)}
+                  aria-label="Filter podľa hlavných surovín"
+                  aria-expanded={isSmartFilterOpen}
+                  aria-controls="smart-filter-options"
+                  title="Filter podľa hlavných surovín"
+                  className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 text-amber-700 transition hover:bg-amber-100"
+                >
+                  <Filter className="h-5 w-5" aria-hidden="true" />
+                  {selectedSmartTags.length > 0 && (
+                    <span className="rounded-full bg-amber-500 px-2 py-0.5 text-xs font-bold text-white">
+                      {selectedSmartTags.length}
+                    </span>
+                  )}
+                </button>
+              </div>
                 {isSmartFilterOpen && (
-                  <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    {SMART_FILTER_GROUPS.map((group) => (
-                      <div key={group.id} className="space-y-2">
-                        <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                          {group.emoji} {group.title}
+                  <div id="smart-filter-options" className="mt-2 rounded-2xl border border-amber-200/80 bg-amber-50/75 p-4">
+                    <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
+                      {selectedSmartTags.length > 1 && (
+                        <div className="flex items-center rounded-lg border border-amber-200 bg-white p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setSmartMatchMode('any')}
+                            className={`rounded-md px-2 py-1 font-medium ${
+                              smartMatchMode === 'any'
+                                ? 'bg-amber-500 text-white'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            Aspoň jedna
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSmartMatchMode('all')}
+                            className={`rounded-md px-2 py-1 font-medium ${
+                              smartMatchMode === 'all'
+                                ? 'bg-amber-500 text-white'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            Všetky zvolené
+                          </button>
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {group.items.map((item) => {
-                            const isSelected = selectedSmartTags.includes(item.id);
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => toggleSmartTag(item.id)}
-                                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                                  isSelected
-                                    ? 'bg-amber-600 text-white shadow-2xs'
-                                    : 'border border-amber-200/80 bg-white text-slate-700 hover:border-amber-400'
-                                }`}
-                              >
-                                {item.label}
-                              </button>
-                            );
-                          })}
+                      )}
+                      {selectedSmartTags.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSmartTags([])}
+                          className="font-semibold text-amber-700 hover:underline"
+                        >
+                          Zrušiť výber
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      {SMART_FILTER_GROUPS.map((group) => (
+                        <div key={group.id} className="space-y-2">
+                          <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                            {group.emoji} {group.title}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {group.items.map((item) => {
+                              const isSelected = selectedSmartTags.includes(item.id);
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => toggleSmartTag(item.id)}
+                                  aria-pressed={isSelected}
+                                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                                    isSelected
+                                      ? 'bg-amber-600 text-white shadow-2xs'
+                                      : 'border border-amber-200/80 bg-white text-slate-700 hover:border-amber-400'
+                                  }`}
+                                >
+                                  {item.label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 )}
-              </div>
             </section>
 
             {/* Zoznam receptov */}
             <section>
-              <div className={`mb-4 flex items-center justify-between rounded-2xl border px-4 py-2.5 ${activeSeason.surfaceClass}`}>
-                <h2 className="text-base font-bold text-slate-900">
-                  {selectedCategory === 'Všetky' ? 'Všetky recepty' : selectedCategory}
-                </h2>
-                <span className="text-xs font-medium text-slate-600">
-                  Nájdených: <strong>{filteredRecipes.length}</strong>
-                </span>
-              </div>
-
               {isLoadingRecipes ? (
                 <div className={`rounded-3xl border p-12 text-center ${activeSeason.surfaceClass}`}>
                   <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-amber-500 border-t-transparent" />
@@ -2776,24 +2795,45 @@ export default function App() {
       <footer className="relative z-10 mt-12 border-t border-slate-200/80 bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-5 text-xs text-slate-600 sm:flex-row sm:px-6">
           <div>
-            <strong>Moja Kuchárka</strong> • Automatická téma:{' '}
-            <span className="font-semibold text-slate-800">
-              {activeSeason.badgeEmoji} {activeSeason.label}
+            <strong>Domáca kuchárka</strong>{' '}
+            <span
+              className="inline-flex text-base"
+              role="img"
+              aria-label={activeSeason.label}
+              title={activeSeason.label}
+            >
+              {activeSeason.badgeEmoji}
             </span>
           </div>
           <div className="text-right">
             {dbStatus === 'connected' && (
-              <span className="font-medium text-emerald-700">
-                Pripojené na reálnu databázu (Supabase)
+              <span
+                className="inline-flex text-lg"
+                role="img"
+                aria-label="Pripojené na reálnu databázu (Supabase)"
+                title="Pripojené na reálnu databázu (Supabase)"
+              >
+                🟢
               </span>
             )}
             {dbStatus === 'local' && (
-              <span className="text-slate-500">Lokálny režim (localStorage)</span>
+              <span
+                className="inline-flex text-lg"
+                role="img"
+                aria-label="Lokálny režim (localStorage)"
+                title="Lokálny režim (localStorage)"
+              >
+                💾
+              </span>
             )}
             {dbStatus === 'error' && (
-              <span className="font-medium text-rose-600">
-                Chyba pripojenia na Supabase (záloha localStorage)
-                {dbErrorMsg ? ` — Chyba Supabase: ${dbErrorMsg}` : ''}
+              <span
+                className="inline-flex text-lg"
+                role="img"
+                aria-label={`Chyba pripojenia na Supabase${dbErrorMsg ? `: ${dbErrorMsg}` : ''}`}
+                title={`Chyba pripojenia na Supabase${dbErrorMsg ? `: ${dbErrorMsg}` : ''}`}
+              >
+                ⚠️
               </span>
             )}
           </div>
