@@ -26,6 +26,7 @@ import {
   Download,
   Wand2
 } from 'lucide-react';
+import { supabase, isSupabaseConfigured } from './lib/supabaseClient';
 
 // --- SMART FILTER HLAVNÝCH SUROVÍN (BEZ SOLI, KORENIA, BYLINIEK, OLEJA A CIBUĽA/CESNAK ZÁKLADOV) ---
 const SMART_FILTER_GROUPS = [
@@ -107,6 +108,425 @@ function getAllIngredients(recipe) {
   return [...(recipe?.ingredients?.main || []), ...(recipe?.ingredients?.side || [])];
 }
 
+// --- VÝPOČET DÁTUMOV VEĽKEJ NOCI (ANONYMOUS GREGORIAN ALGORITHM) ---
+function getEasterMondayDate(year) {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31); // 3 = Marec, 4 = Apríl
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  // Easter Sunday + 1 day = Easter Monday
+  const easterMonday = new Date(year, month - 1, day + 1);
+  easterMonday.setHours(23, 59, 59, 999);
+  return easterMonday;
+}
+
+function getEasterStartDate(year) {
+  const easterMonday = getEasterMondayDate(year);
+  // 3 týždne (21 dní) pred Veľkou nocou
+  const start = new Date(easterMonday);
+  start.setDate(easterMonday.getDate() - 21);
+  start.setHours(0, 0, 0, 0);
+  return start;
+}
+
+// --- AUTOMATICKÁ DETEKCIA SEZÓNNEJ TÉMY PODĽA DÁTUMU ---
+function detectSeasonTheme(date = new Date()) {
+  const year = date.getFullYear();
+  const current = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12, 0, 0);
+
+  const jan10 = new Date(year, 0, 10, 23, 59, 59, 999);
+  const easterStart = getEasterStartDate(year);
+  const easterEnd = getEasterMondayDate(year);
+  const june20 = new Date(year, 5, 20, 23, 59, 59, 999);
+  const sept22 = new Date(year, 8, 22, 23, 59, 59, 999);
+  const oct26 = new Date(year, 9, 26, 0, 0, 0, 0);
+  const nov2 = new Date(year, 10, 2, 23, 59, 59, 999);
+  const nov3 = new Date(year, 10, 3, 0, 0, 0, 0);
+  const dec15 = new Date(year, 11, 15, 23, 59, 59, 999);
+
+  // 1. Od začiatku roka (1.1.) do 10.1.: Ohňostroje / Nový rok
+  if (current <= jan10) {
+    return 'newyear';
+  }
+
+  // 2. Potom Zima až kým nezačne obdobie 3 týždňov pred Veľkou nocou
+  if (current < easterStart) {
+    return 'winter';
+  }
+
+  // 3. Veľká noc: 3 týždne pred Veľkou nocou až po Veľkonočný pondelok
+  if (current >= easterStart && current <= easterEnd) {
+    return 'easter';
+  }
+
+  // 4. Potom Jar až do 20.6.
+  if (current <= june20) {
+    return 'spring';
+  }
+
+  // 5. Potom Leto až do 22.9.
+  if (current <= sept22) {
+    return 'summer';
+  }
+
+  // 6. Potom Jeseň (do 25.10.)
+  if (current < oct26) {
+    return 'autumn';
+  }
+
+  // 7. Halloween (26.10. – 2.11.)
+  if (current >= oct26 && current <= nov2) {
+    return 'halloween';
+  }
+ // 8. Zima (3.11. - 15.12.)
+  if (current >= nov3 && current <= dec15) {
+    return 'winter';
+  }
+  
+  // 9. Od 15.12. až do konca roka: Vianoce
+  return 'christmas';
+}
+
+// --- VÝRAZNEJŠIE SEZÓNNE MOTÍVY POZADIA ---
+const SEASON_THEMES = {
+  newyear: {
+    id: 'newyear',
+    label: 'Ohňostroje & Nový rok',
+    badgeEmoji: '🎆',
+    bgStyle: {
+      backgroundColor: '#0f172a',
+      backgroundImage: `
+        radial-gradient(circle at 15% 18%, rgba(250, 204, 21, 0.34), transparent 34%),
+        radial-gradient(circle at 82% 22%, rgba(244, 63, 94, 0.30), transparent 36%),
+        radial-gradient(circle at 50% 85%, rgba(56, 189, 248, 0.24), transparent 45%),
+        linear-gradient(155deg, #0b1120 0%, #1e1b4b 52%, #0f172a 100%)
+      `
+    },
+    surfaceClass: 'bg-white/92 backdrop-blur-md border-amber-200/80 shadow-xl',
+    accentText: 'text-amber-600'
+  },
+  winter: {
+    id: 'winter',
+    label: 'Zima (Modrá, stromčeky & sánky)',
+    badgeEmoji: '🛷',
+    bgStyle: {
+      backgroundColor: '#bae6fd',
+      backgroundImage: `
+        radial-gradient(circle at 18% 15%, rgba(255, 255, 255, 0.72), transparent 38%),
+        radial-gradient(circle at 84% 20%, rgba(59, 130, 246, 0.28), transparent 42%),
+        linear-gradient(180deg, #7dd3fc 0%, #bae6fd 45%, #e0f2fe 100%)
+      `
+    },
+    surfaceClass: 'bg-white/88 backdrop-blur-md border-sky-200 shadow-xl',
+    accentText: 'text-sky-700'
+  },
+  easter: {
+    id: 'easter',
+    label: 'Veľká noc',
+    badgeEmoji: '🐣',
+    bgStyle: {
+      backgroundColor: '#fef9c3',
+      backgroundImage: `
+        radial-gradient(circle at 14% 20%, rgba(244, 114, 182, 0.28), transparent 36%),
+        radial-gradient(circle at 85% 18%, rgba(74, 222, 128, 0.28), transparent 38%),
+        linear-gradient(150deg, #fef9c3 0%, #dcfce7 52%, #fce7f3 100%)
+      `
+    },
+    surfaceClass: 'bg-white/90 backdrop-blur-md border-emerald-200 shadow-xl',
+    accentText: 'text-emerald-700'
+  },
+  spring: {
+    id: 'spring',
+    label: 'Jar',
+    badgeEmoji: '🌷',
+    bgStyle: {
+      backgroundColor: '#dcfce7',
+      backgroundImage: `
+        radial-gradient(circle at 16% 18%, rgba(251, 113, 133, 0.25), transparent 36%),
+        radial-gradient(circle at 85% 25%, rgba(52, 211, 153, 0.30), transparent 40%),
+        linear-gradient(160deg, #d1fae5 0%, #ecfdf5 52%, #fce7f3 100%)
+      `
+    },
+    surfaceClass: 'bg-white/90 backdrop-blur-md border-emerald-200 shadow-xl',
+    accentText: 'text-emerald-700'
+  },
+  summer: {
+    id: 'summer',
+    label: 'Leto',
+    badgeEmoji: '☀️',
+    bgStyle: {
+      backgroundColor: '#fef08a',
+      backgroundImage: `
+        radial-gradient(circle at 82% 14%, rgba(251, 146, 60, 0.38), transparent 36%),
+        radial-gradient(circle at 15% 25%, rgba(56, 189, 248, 0.32), transparent 40%),
+        linear-gradient(155deg, #bae6fd 0%, #fef9c3 52%, #fed7aa 100%)
+      `
+    },
+    surfaceClass: 'bg-white/90 backdrop-blur-md border-amber-200 shadow-xl',
+    accentText: 'text-amber-700'
+  },
+  autumn: {
+    id: 'autumn',
+    label: 'Jeseň',
+    badgeEmoji: '🍂',
+    bgStyle: {
+      backgroundColor: '#ffedd5',
+      backgroundImage: `
+        radial-gradient(circle at 16% 18%, rgba(234, 88, 12, 0.28), transparent 38%),
+        radial-gradient(circle at 86% 24%, rgba(202, 138, 4, 0.26), transparent 40%),
+        linear-gradient(155deg, #fed7aa 0%, #fef3c7 52%, #fde68a 100%)
+      `
+    },
+    surfaceClass: 'bg-white/90 backdrop-blur-md border-orange-200 shadow-xl',
+    accentText: 'text-orange-700'
+  },
+  halloween: {
+    id: 'halloween',
+    label: 'Halloween',
+    badgeEmoji: '🎃',
+    bgStyle: {
+      backgroundColor: '#1e1b4b',
+      backgroundImage: `
+        radial-gradient(circle at 18% 20%, rgba(249, 115, 22, 0.34), transparent 38%),
+        radial-gradient(circle at 84% 22%, rgba(168, 85, 247, 0.32), transparent 40%),
+        linear-gradient(160deg, #18181b 0%, #2e1065 55%, #431407 100%)
+      `
+    },
+    surfaceClass: 'bg-white/92 backdrop-blur-md border-orange-300/80 shadow-xl',
+    accentText: 'text-orange-600'
+  },
+  christmas: {
+    id: 'christmas',
+    label: 'Vianoce',
+    badgeEmoji: '🎄',
+    bgStyle: {
+      backgroundColor: '#991b1b',
+      backgroundImage: `
+        radial-gradient(circle at 15% 16%, rgba(250, 204, 21, 0.34), transparent 36%),
+        radial-gradient(circle at 85% 20%, rgba(34, 197, 94, 0.34), transparent 40%),
+        linear-gradient(155deg, #7f1d1d 0%, #14532d 55%, #991b1b 100%)
+      `
+    },
+    surfaceClass: 'bg-white/92 backdrop-blur-md border-red-200/80 shadow-xl',
+    accentText: 'text-red-700'
+  }
+};
+
+// --- VÝRAZNEJŠIE SVG DEKORÁCIE NA POZADÍ PRE KAŽDÚ TÉMU ---
+function SeasonalBackgroundDecor({ themeId }) {
+  if (themeId === 'winter') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        {/* Veľké modré zimné stromčeky vľavo a vpravo */}
+        <svg className="absolute -left-6 bottom-12 h-72 w-56 text-sky-700/35" viewBox="0 0 160 220" fill="currentColor">
+          <polygon points="80,10 25,95 135,95" />
+          <polygon points="80,55 15,145 145,145" />
+          <polygon points="80,105 8,192 152,192" />
+          <rect x="68" y="190" width="24" height="28" rx="3" fill="#0369a1" fillOpacity="0.55" />
+          {/* Sneh na konároch */}
+          <path d="M55 68 Q80 56 105 68" stroke="#ffffff" strokeWidth="6" strokeLinecap="round" fill="none" strokeOpacity="0.85" />
+          <path d="M40 122 Q80 108 120 122" stroke="#ffffff" strokeWidth="7" strokeLinecap="round" fill="none" strokeOpacity="0.85" />
+        </svg>
+
+        <svg className="absolute right-6 top-16 h-64 w-52 text-blue-700/30" viewBox="0 0 160 220" fill="currentColor">
+          <polygon points="80,12 28,96 132,96" />
+          <polygon points="80,58 18,146 142,146" />
+          <polygon points="80,108 10,192 150,192" />
+          <rect x="68" y="190" width="24" height="28" rx="3" fill="#1d4ed8" fillOpacity="0.5" />
+        </svg>
+
+        {/* Výrazné sánky kĺžuce sa v dolnej časti */}
+        <svg className="absolute right-12 bottom-6 h-36 w-56 text-blue-800/55" viewBox="0 0 220 120" fill="none">
+          {/* Drevené latky sánok */}
+          <rect x="38" y="42" width="118" height="10" rx="4" fill="#1d4ed8" />
+          <rect x="42" y="56" width="118" height="10" rx="4" fill="#2563eb" />
+          {/* Stojky */}
+          <line x1="60" y1="66" x2="60" y2="90" stroke="#1e3a8a" strokeWidth="7" strokeLinecap="round" />
+          <line x1="136" y1="66" x2="136" y2="90" stroke="#1e3a8a" strokeWidth="7" strokeLinecap="round" />
+          {/* Zahnuté lyžiny */}
+          <path d="M24 90 H164 C182 90 190 74 184 62" stroke="#0f172a" strokeOpacity="0.55" strokeWidth="8" strokeLinecap="round" />
+          {/* Malý zasnežený stromček na sánkach */}
+          <polygon points="96,10 78,34 114,34" fill="#0284c7" />
+          <polygon points="96,22 72,44 120,44" fill="#0369a1" />
+        </svg>
+
+        {/* Snehové vločky */}
+        <svg className="absolute left-1/4 top-14 h-20 w-20 text-white/80" viewBox="0 0 64 64" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+          <line x1="32" y1="6" x2="32" y2="58" />
+          <line x1="6" y1="32" x2="58" y2="32" />
+          <line x1="13" y1="13" x2="51" y2="51" />
+          <line x1="51" y1="13" x2="13" y2="51" />
+        </svg>
+        <svg className="absolute right-1/3 top-44 h-14 w-14 text-sky-600/45" viewBox="0 0 64 64" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+          <line x1="32" y1="6" x2="32" y2="58" />
+          <line x1="6" y1="32" x2="58" y2="32" />
+          <line x1="13" y1="13" x2="51" y2="51" />
+          <line x1="51" y1="13" x2="13" y2="51" />
+        </svg>
+
+        {/* Zasnežené modré kopce na spodku */}
+        <svg className="absolute inset-x-0 bottom-0 h-44 w-full" viewBox="0 0 1440 220" preserveAspectRatio="none">
+          <path d="M0,130 Q340,45 720,125 T1440,105 L1440,220 L0,220 Z" fill="#38bdf8" fillOpacity="0.35" />
+          <path d="M0,165 Q420,95 880,160 T1440,140 L1440,220 L0,220 Z" fill="#ffffff" fillOpacity="0.72" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (themeId === 'christmas') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        <svg className="absolute left-6 bottom-8 h-64 w-52 text-emerald-400/45" viewBox="0 0 160 220" fill="currentColor">
+          <polygon points="80,10 26,95 134,95" />
+          <polygon points="80,55 16,145 144,145" />
+          <polygon points="80,105 8,192 152,192" />
+          <rect x="68" y="190" width="24" height="28" rx="3" fill="#eab308" fillOpacity="0.65" />
+          <circle cx="80" cy="8" r="8" fill="#facc15" />
+        </svg>
+        <svg className="absolute right-8 top-20 h-56 w-44 text-amber-300/45" viewBox="0 0 160 220" fill="currentColor">
+          <polygon points="80,10 26,95 134,95" />
+          <polygon points="80,55 16,145 144,145" />
+          <polygon points="80,105 8,192 152,192" />
+          <rect x="68" y="190" width="24" height="28" rx="3" fill="#ef4444" fillOpacity="0.6" />
+        </svg>
+        <svg className="absolute right-1/4 bottom-10 h-28 w-28 text-amber-300/55" viewBox="0 0 100 100" fill="currentColor">
+          <polygon points="50,5 63,35 95,38 70,58 78,90 50,72 22,90 30,58 5,38 37,35" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (themeId === 'newyear') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        <svg className="absolute left-10 top-20 h-44 w-44 text-amber-300/50" viewBox="0 0 120 120" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+          <circle cx="60" cy="60" r="8" fill="currentColor" />
+          <line x1="60" y1="8" x2="60" y2="34" />
+          <line x1="60" y1="86" x2="60" y2="112" />
+          <line x1="8" y1="60" x2="34" y2="60" />
+          <line x1="86" y1="60" x2="112" y2="60" />
+          <line x1="23" y1="23" x2="41" y2="41" />
+          <line x1="79" y1="79" x2="97" y2="97" />
+          <line x1="97" y1="23" x2="79" y2="41" />
+          <line x1="41" y1="79" x2="23" y2="97" />
+        </svg>
+        <svg className="absolute right-12 bottom-16 h-52 w-52 text-rose-400/45" viewBox="0 0 120 120" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+          <circle cx="60" cy="60" r="8" fill="currentColor" />
+          <line x1="60" y1="8" x2="60" y2="34" />
+          <line x1="60" y1="86" x2="60" y2="112" />
+          <line x1="8" y1="60" x2="34" y2="60" />
+          <line x1="86" y1="60" x2="112" y2="60" />
+          <line x1="23" y1="23" x2="41" y2="41" />
+          <line x1="79" y1="79" x2="97" y2="97" />
+          <line x1="97" y1="23" x2="79" y2="41" />
+          <line x1="41" y1="79" x2="23" y2="97" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (themeId === 'easter') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        <svg className="absolute left-8 bottom-12 h-44 w-36" viewBox="0 0 100 130">
+          <ellipse cx="50" cy="72" rx="34" ry="46" fill="#f472b6" fillOpacity="0.45" stroke="#db2777" strokeOpacity="0.4" strokeWidth="3" />
+          <path d="M18 68 Q50 54 82 68" stroke="#fef08a" strokeWidth="6" fill="none" />
+          <path d="M22 86 Q50 74 78 86" stroke="#4ade80" strokeWidth="6" fill="none" />
+        </svg>
+        <svg className="absolute right-10 bottom-14 h-44 w-36" viewBox="0 0 100 130">
+          <ellipse cx="50" cy="72" rx="34" ry="46" fill="#4ade80" fillOpacity="0.45" stroke="#16a34a" strokeOpacity="0.4" strokeWidth="3" />
+          <circle cx="50" cy="72" r="12" fill="#facc15" fillOpacity="0.7" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (themeId === 'spring') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        <svg className="absolute left-8 bottom-10 h-44 w-32" viewBox="0 0 100 140">
+          <line x1="50" y1="65" x2="50" y2="136" stroke="#16a34a" strokeOpacity="0.55" strokeWidth="6" strokeLinecap="round" />
+          <path d="M22 30 H78 V52 C78 68 22 68 22 52 Z" fill="#fb7185" fillOpacity="0.55" />
+          <path d="M36 30 L50 44 L64 30" fill="#f43f5e" fillOpacity="0.6" />
+        </svg>
+        <svg className="absolute right-10 top-24 h-36 w-36" viewBox="0 0 100 100">
+          <circle cx="50" cy="24" r="16" fill="#f472b6" fillOpacity="0.45" />
+          <circle cx="76" cy="44" r="16" fill="#fb7185" fillOpacity="0.45" />
+          <circle cx="66" cy="74" r="16" fill="#f472b6" fillOpacity="0.45" />
+          <circle cx="34" cy="74" r="16" fill="#fb7185" fillOpacity="0.45" />
+          <circle cx="24" cy="44" r="16" fill="#f472b6" fillOpacity="0.45" />
+          <circle cx="50" cy="50" r="14" fill="#facc15" fillOpacity="0.8" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (themeId === 'summer') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        <svg className="absolute right-8 top-12 h-48 w-48 text-amber-400/55" viewBox="0 0 120 120">
+          <circle cx="60" cy="60" r="28" fill="currentColor" />
+          <line x1="60" y1="6" x2="60" y2="22" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+          <line x1="60" y1="98" x2="60" y2="114" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+          <line x1="6" y1="60" x2="22" y2="60" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+          <line x1="98" y1="60" x2="114" y2="60" stroke="currentColor" strokeWidth="5" strokeLinecap="round" />
+        </svg>
+        <svg className="absolute inset-x-0 bottom-0 h-32 w-full" viewBox="0 0 1440 140" preserveAspectRatio="none">
+          <path d="M0,55 Q360,15 720,60 T1440,50 L1440,140 L0,140 Z" fill="#38bdf8" fillOpacity="0.32" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (themeId === 'autumn') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        <svg className="absolute left-8 top-24 h-36 w-36 text-orange-500/45" viewBox="0 0 100 100" fill="currentColor">
+          <path d="M50 10 L62 38 L92 35 L70 56 L82 84 L50 68 L18 84 L30 56 L8 35 L38 38 Z" />
+        </svg>
+        <svg className="absolute right-10 bottom-16 h-40 w-40 text-amber-600/40" viewBox="0 0 100 100" fill="currentColor">
+          <path d="M50 10 L62 38 L92 35 L70 56 L82 84 L50 68 L18 84 L30 56 L8 35 L38 38 Z" />
+        </svg>
+      </div>
+    );
+  }
+
+  if (themeId === 'halloween') {
+    return (
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none">
+        {/* Výrazná tekvica vľavo dole */}
+        <svg className="absolute left-8 bottom-10 h-44 w-52" viewBox="0 0 160 130">
+          <ellipse cx="48" cy="74" rx="28" ry="42" fill="#ea580c" fillOpacity="0.55" />
+          <ellipse cx="112" cy="74" rx="28" ry="42" fill="#ea580c" fillOpacity="0.55" />
+          <ellipse cx="80" cy="74" rx="34" ry="46" fill="#f97316" fillOpacity="0.65" />
+          <path d="M74 28 Q80 10 92 14" stroke="#16a34a" strokeWidth="7" strokeLinecap="round" fill="none" />
+          {/* Oči a úsmev */}
+          <polygon points="62,62 54,74 70,74" fill="#18181b" fillOpacity="0.75" />
+          <polygon points="98,62 90,74 106,74" fill="#18181b" fillOpacity="0.75" />
+          <path d="M56 88 Q80 104 104 88" stroke="#18181b" strokeOpacity="0.75" strokeWidth="5" strokeLinecap="round" fill="none" />
+        </svg>
+        {/* Netopier vpravo hore */}
+        <svg className="absolute right-10 top-20 h-28 w-48 text-purple-400/50" viewBox="0 0 180 90" fill="currentColor">
+          <path d="M90 36 C65 10 25 14 6 42 C28 40 42 52 50 66 C66 56 78 58 90 72 C102 58 114 56 130 66 C138 52 152 40 174 42 C155 14 115 10 90 36 Z" />
+        </svg>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+// --- PREDNAHRATÉ OBĽÚBENÉ RECEPTY (13 receptov na testovanie) ---
 const INITIAL_RECIPES = [
   {
     id: 'rec-1',
@@ -765,261 +1185,236 @@ const SAMPLE_IMAGES = [
   'https://images.unsplash.com/photo-1551024601-bec78aea704b?auto=format&fit=crop&w=1000&q=80'
 ];
 
+function mapDbRowToRecipe(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    category: row.category || 'Hlavné jedlá',
+    prepTime: row.prep_time ?? 30,
+    difficulty: row.difficulty || 'Ľahká',
+    servings: row.servings ?? 4,
+    likes: row.likes ?? 0,
+    isRecipeOfTheWeek: Boolean(row.is_recipe_of_the_week),
+    createdAt: row.created_at || new Date().toISOString(),
+    description: row.description || '',
+    coverImage: row.cover_image || '',
+    filterTags: Array.isArray(row.filter_tags) ? row.filter_tags : [],
+    ingredients: row.ingredients || { main: [], side: [] },
+    steps: row.steps || { main: [], side: [] }
+  };
+}
+
+function mapRecipeToDbRow(recipe) {
+  return {
+    id: recipe.id,
+    title: recipe.title,
+    category: recipe.category,
+    prep_time: Number(recipe.prepTime) || 30,
+    difficulty: recipe.difficulty,
+    servings: Number(recipe.servings) || 4,
+    likes: Number(recipe.likes) || 0,
+    is_recipe_of_the_week: Boolean(recipe.isRecipeOfTheWeek),
+    created_at: recipe.createdAt || new Date().toISOString(),
+    description: recipe.description || '',
+    cover_image: recipe.coverImage || '',
+    filter_tags: recipe.filterTags || [],
+    ingredients: recipe.ingredients || { main: [], side: [] },
+    steps: recipe.steps || { main: [], side: [] }
+  };
+}
+
+const STORAGE_KEY = 'moja_kucharka_recipes_v1';
+const LIKED_KEY = 'moja_kucharka_liked_v1';
+
 export default function App() {
-  const [recipes, setRecipes] = useState(() => {
-    try {
-      const saved = localStorage.getItem('moja_kucharka_recipes_v4');
-      return saved ? JSON.parse(saved) : INITIAL_RECIPES;
-    } catch {
-      return INITIAL_RECIPES;
-    }
-  });
+  const [recipes, setRecipes] = useState([]);
+  const [isLoadingRecipes, setIsLoadingRecipes] = useState(true);
+  const [dbStatus, setDbStatus] = useState('local');
+  const [dbErrorMsg, setDbErrorMsg] = useState('');
+  const [isSyncingDb, setIsSyncingDb] = useState(false);
 
   const [likedIds, setLikedIds] = useState(() => {
     try {
-      const saved = localStorage.getItem('moja_kucharka_likes_v4');
-      return saved ? JSON.parse(saved) : ['rec-2', 'rec-5', 'rec-8'];
+      const saved = localStorage.getItem(LIKED_KEY);
+      return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
 
-  const [activeTab, setActiveTab] = useState('domov');
-  const [isAdmin, setIsAdmin] = useState(false);
-
-  const [searchQuery, setSearchQuery] = useState('');
+  const [activeTab, setActiveTab] = useState('recipes');
   const [selectedCategory, setSelectedCategory] = useState('Všetky');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedSmartTags, setSelectedSmartTags] = useState([]);
+  const [smartMatchMode, setSmartMatchMode] = useState('any');
+  const [isSmartFilterOpen, setIsSmartFilterOpen] = useState(true);
+  const [sortBy, setSortBy] = useState('newest');
+
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [showAdminLogin, setShowAdminLogin] = useState(false);
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [adminLoginError, setAdminLoginError] = useState('');
 
   const [selectedRecipeId, setSelectedRecipeId] = useState(null);
-  const [editingRecipe, setEditingRecipe] = useState(null);
-  const [lightboxImage, setLightboxImage] = useState(null);
-  const [toastMessage, setToastMessage] = useState(null);
+  const [detailServings, setDetailServings] = useState(4);
+  const [checkedIngredients, setCheckedIngredients] = useState({});
+  const [activeRecipeTab, setActiveRecipeTab] = useState('main');
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('moja_kucharka_recipes_v4', JSON.stringify(recipes));
-    } catch (e) {
-      showToast('Upozornenie: Pamäť prehliadača je plná (príliš veľké fotky).');
-    }
-  }, [recipes]);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingRecipeId, setEditingRecipeId] = useState(null);
+  const [formTitle, setFormTitle] = useState('');
+  const [formCategory, setFormCategory] = useState('Hlavné jedlá');
+  const [formPrepTime, setFormPrepTime] = useState(30);
+  const [formDifficulty, setFormDifficulty] = useState('Ľahká');
+  const [formServings, setFormServings] = useState(4);
+  const [formDescription, setFormDescription] = useState('');
+  const [formCoverImage, setFormCoverImage] = useState('');
+  const [formIsWeekly, setFormIsWeekly] = useState(false);
+  const [formFilterTags, setFormFilterTags] = useState([]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('moja_kucharka_likes_v4', JSON.stringify(likedIds));
-    } catch {}
-  }, [likedIds]);
+  const [formMainIngredients, setFormMainIngredients] = useState([
+    { id: 'ing-1', amount: 500, unit: 'g', name: '' }
+  ]);
+  const [formSideIngredients, setFormSideIngredients] = useState([]);
+  const [formMainSteps, setFormMainSteps] = useState([
+    { id: 'step-1', text: '', photos: [] }
+  ]);
+  const [formSideSteps, setFormSideSteps] = useState([]);
+  const [formError, setFormError] = useState('');
+
+  const [toastMessage, setToastMessage] = useState('');
 
   const showToast = (msg) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const recipeOfTheWeek = useMemo(() => {
-    return recipes.find((r) => r.isRecipeOfTheWeek) || recipes[0];
-  }, [recipes]);
+  // Automatický výpočet sezónnej témy podľa aktuálneho dátumu
+  const activeSeasonId = useMemo(() => detectSeasonTheme(new Date()), []);
+  const activeSeason = SEASON_THEMES[activeSeasonId] || SEASON_THEMES.winter;
 
-  const latestRecipe = useMemo(() => {
-    if (recipes.length === 0) return null;
-    return [...recipes].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0];
-  }, [recipes]);
+  useEffect(() => {
+    let isMounted = true;
 
-  const popularRecipes = useMemo(() => {
-    return [...recipes].sort((a, b) => b.likes - a.likes).slice(0, 3);
-  }, [recipes]);
+    async function loadRecipes() {
+      setIsLoadingRecipes(true);
+      setDbErrorMsg('');
 
-  const getRecipeEffectiveTags = (rec) => {
-    if (Array.isArray(rec.filterTags) && rec.filterTags.length > 0) {
-      return rec.filterTags;
-    }
-    return detectSmartTagsFromIngredients(rec.ingredients);
-  };
-
-  const tagCounts = useMemo(() => {
-    const counts = {};
-    ALL_SMART_TAGS.forEach((tag) => {
-      counts[tag.id] = 0;
-    });
-
-    recipes.forEach((rec) => {
-      if (selectedCategory !== 'Všetky' && rec.category !== selectedCategory) return;
-      const tags = getRecipeEffectiveTags(rec);
-      tags.forEach((tId) => {
-        if (counts[tId] !== undefined) {
-          counts[tId] += 1;
+      let localFallback = INITIAL_RECIPES;
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            localFallback = parsed;
+          }
         }
-      });
-    });
-
-    return counts;
-  }, [recipes, selectedCategory]);
-
-  const filteredRecipes = useMemo(() => {
-    return recipes.filter((rec) => {
-      if (selectedCategory !== 'Všetky' && rec.category !== selectedCategory) {
-        return false;
+      } catch {
+        // ignore storage errors
       }
 
-      if (searchQuery.trim() !== '') {
-        const q = searchQuery.toLowerCase();
-        const inTitle = rec.title.toLowerCase().includes(q);
-        const inDesc = rec.description?.toLowerCase().includes(q);
-        const allIngs = getAllIngredients(rec);
-        const inIng = allIngs.some((i) => i.name.toLowerCase().includes(q));
-        if (!inTitle && !inDesc && !inIng) return false;
-      }
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const { data, error } = await supabase
+            .from('recipes')
+            .select('*')
+            .order('created_at', { ascending: false });
 
-      if (selectedSmartTags.length > 0) {
-        const recTags = getRecipeEffectiveTags(rec);
-        const hasAllSelectedTags = selectedSmartTags.every((tagId) => recTags.includes(tagId));
-        if (!hasAllSelectedTags) return false;
-      }
+          if (error) throw error;
 
-      return true;
-    });
-  }, [recipes, selectedCategory, searchQuery, selectedSmartTags]);
+          if (!isMounted) return;
 
-  const handleToggleLike = (e, recipeId) => {
-    if (e) e.stopPropagation();
-    const isAlreadyLiked = likedIds.includes(recipeId);
-    setLikedIds((prev) =>
-      isAlreadyLiked ? prev.filter((id) => id !== recipeId) : [...prev, recipeId]
-    );
-    setRecipes((prev) =>
-      prev.map((r) =>
-        r.id === recipeId ? { ...r, likes: Math.max(0, r.likes + (isAlreadyLiked ? -1 : 1)) } : r
-      )
-    );
-  };
-
-  const toggleSmartTagFilter = (tagId) => {
-    setSelectedSmartTags((prev) =>
-      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
-    );
-  };
-
-  const openNewRecipeModal = () => {
-    setEditingRecipe({
-      id: null,
-      title: '',
-      category: 'Hlavné jedlá',
-      prepTime: 30,
-      difficulty: 'Ľahká',
-      servings: 4,
-      likes: 0,
-      isRecipeOfTheWeek: false,
-      description: '',
-      coverImage: SAMPLE_IMAGES[0],
-      filterTags: [],
-      ingredients: {
-        main: [{ id: `ing-m-${Date.now()}`, amount: 200, unit: 'g', name: '' }],
-        side: []
-      },
-      steps: {
-        main: [{ id: `step-m-${Date.now()}`, text: '', photos: [] }],
-        side: []
-      }
-    });
-  };
-
-  const handleSaveRecipe = (recipeData) => {
-    if (!recipeData.title.trim()) {
-      showToast('Zadaj prosím názov receptu.');
-      return;
-    }
-
-    const rawMainIngs = Array.isArray(recipeData.ingredients)
-      ? recipeData.ingredients
-      : recipeData.ingredients?.main || [];
-    const rawSideIngs = Array.isArray(recipeData.ingredients)
-      ? []
-      : recipeData.ingredients?.side || [];
-
-    const cleanedMainIngs = rawMainIngs.filter((i) => i.name.trim() !== '');
-    const cleanedSideIngs = rawSideIngs.filter((i) => i.name.trim() !== '');
-
-    const rawMainSteps = Array.isArray(recipeData.steps)
-      ? recipeData.steps
-      : recipeData.steps?.main || [];
-    const rawSideSteps = Array.isArray(recipeData.steps)
-      ? []
-      : recipeData.steps?.side || [];
-
-    const cleanedMainSteps = rawMainSteps.filter((s) => s.text.trim() !== '');
-    const cleanedSideSteps = rawSideSteps.filter((s) => s.text.trim() !== '');
-
-    if (cleanedMainIngs.length === 0 || cleanedMainSteps.length === 0) {
-      showToast('Pridaj aspoň jednu ingredienciu a jeden krok postupu pre hlavnú zložku.');
-      return;
-    }
-
-    const structuredIngredients = {
-      main: cleanedMainIngs,
-      side: cleanedSideIngs
-    };
-
-    const structuredSteps = {
-      main: cleanedMainSteps,
-      side: cleanedSideSteps
-    };
-
-    const finalTags =
-      recipeData.filterTags && recipeData.filterTags.length > 0
-        ? recipeData.filterTags
-        : detectSmartTagsFromIngredients(structuredIngredients);
-
-    const finalRecipe = {
-      ...recipeData,
-      ingredients: structuredIngredients,
-      steps: structuredSteps,
-      filterTags: finalTags,
-      createdAt: recipeData.createdAt || new Date().toISOString()
-    };
-
-    setRecipes((prev) => {
-      let updated = [...prev];
-      if (finalRecipe.isRecipeOfTheWeek) {
-        updated = updated.map((r) => ({ ...r, isRecipeOfTheWeek: false }));
-      }
-
-      if (finalRecipe.id) {
-        updated = updated.map((r) => (r.id === finalRecipe.id ? finalRecipe : r));
-        showToast('Recept bol úspešne upravený!');
+          if (data && data.length > 0) {
+            const mapped = data.map(mapDbRowToRecipe);
+            setRecipes(mapped);
+            setDbStatus('connected');
+            setDbErrorMsg('');
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(mapped));
+            } catch {
+              // ignore
+            }
+          } else {
+            setRecipes(INITIAL_RECIPES);
+            setDbStatus('connected');
+            setDbErrorMsg('');
+          }
+        } catch (err) {
+          console.warn('Supabase load error, fallback to localStorage:', err);
+          if (!isMounted) return;
+          setRecipes(localFallback);
+          setDbStatus('error');
+          setDbErrorMsg(err?.message || 'Nepodarilo sa pripojiť na Supabase');
+        }
       } else {
-        finalRecipe.id = `rec-${Date.now()}`;
-        updated = [finalRecipe, ...updated];
-        showToast('Nový recept bol pridaný do databázy!');
+        if (!isMounted) return;
+        setRecipes(localFallback);
+        setDbStatus('local');
+        setDbErrorMsg('');
       }
-      return updated;
-    });
 
-    setEditingRecipe(null);
-  };
+      if (isMounted) {
+        setIsLoadingRecipes(false);
+      }
+    }
 
-  const handleDeleteRecipe = (recipeId) => {
-    setRecipes((prev) => prev.filter((r) => r.id !== recipeId));
-    if (selectedRecipeId === recipeId) setSelectedRecipeId(null);
-    showToast('Recept bol odstránený.');
-  };
+    loadRecipes();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
-  const handleResetDemoData = () => {
-    setRecipes(INITIAL_RECIPES);
-    setLikedIds(['rec-2', 'rec-5', 'rec-8']);
-    setSelectedSmartTags([]);
-    setSearchQuery('');
-    setSelectedCategory('Všetky');
-    showToast('Tvoja databáza obľúbených receptov bola obnovená.');
-  };
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(recipes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [recipes]);
 
-  const handleExportJSON = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(recipes, null, 2));
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', 'moja-kucharka-databaza.json');
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
-    showToast('Databáza bola exportovaná do JSON súboru.');
+  useEffect(() => {
+    try {
+      localStorage.setItem(LIKED_KEY, JSON.stringify(likedIds));
+    } catch {
+      // ignore
+    }
+  }, [likedIds]);
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => setToastMessage(''), 3200);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
+
+  const handlePushLocalToSupabase = async () => {
+    if (!isSupabaseConfigured || !supabase) {
+      showToast('Supabase nie je nakonfigurovaný.');
+      return;
+    }
+    if (recipes.length === 0) {
+      showToast('Nie sú žiadne recepty na preklopenie.');
+      return;
+    }
+
+    setIsSyncingDb(true);
+    try {
+      const payload = recipes.map(mapRecipeToDbRow);
+      const { error } = await supabase
+        .from('recipes')
+        .upsert(payload, { onConflict: 'id' });
+
+      if (error) throw error;
+
+      setDbStatus('connected');
+      setDbErrorMsg('');
+      showToast(`Preklopených ${payload.length} receptov do Supabase databázy.`);
+    } catch (err) {
+      console.error('Push to Supabase failed:', err);
+      setDbStatus('error');
+      setDbErrorMsg(err?.message || 'Chyba pri preklápaní do databázy');
+      showToast('Nepodarilo sa preklopiť recepty do DB.');
+    } finally {
+      setIsSyncingDb(false);
+    }
   };
 
   const selectedRecipe = useMemo(
@@ -1027,1677 +1422,1891 @@ export default function App() {
     [recipes, selectedRecipeId]
   );
 
+  const recipeOfTheWeek = useMemo(() => {
+    const explicit = recipes.find((r) => r.isRecipeOfTheWeek);
+    if (explicit) return explicit;
+    if (recipes.length === 0) return null;
+    return [...recipes].sort((a, b) => (b.likes || 0) - (a.likes || 0))[0];
+  }, [recipes]);
+
+  const toggleSmartTag = (tagId) => {
+    setSelectedSmartTags((prev) =>
+      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
+    );
+  };
+
+  const filteredRecipes = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+
+    const list = recipes.filter((recipe) => {
+      const matchesCategory =
+        selectedCategory === 'Všetky' || recipe.category === selectedCategory;
+
+      const allIngs = getAllIngredients(recipe);
+      const matchesSearch =
+        !query ||
+        recipe.title.toLowerCase().includes(query) ||
+        (recipe.description && recipe.description.toLowerCase().includes(query)) ||
+        (recipe.category && recipe.category.toLowerCase().includes(query)) ||
+        allIngs.some((ing) => ing.name && ing.name.toLowerCase().includes(query));
+
+      const effectiveTags =
+        recipe.filterTags && recipe.filterTags.length > 0
+          ? recipe.filterTags
+          : detectSmartTagsFromIngredients(allIngs);
+
+      const matchesSmart =
+        selectedSmartTags.length === 0 ||
+        (smartMatchMode === 'all'
+          ? selectedSmartTags.every((tagId) => effectiveTags.includes(tagId))
+          : selectedSmartTags.some((tagId) => effectiveTags.includes(tagId)));
+
+      return matchesCategory && matchesSearch && matchesSmart;
+    });
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'likes') return (b.likes || 0) - (a.likes || 0);
+      if (sortBy === 'prepTime') return (a.prepTime || 0) - (b.prepTime || 0);
+      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+    });
+  }, [recipes, selectedCategory, searchQuery, selectedSmartTags, smartMatchMode, sortBy]);
+
+  const openRecipeDetail = (recipe) => {
+    setSelectedRecipeId(recipe.id);
+    setDetailServings(recipe.servings || 4);
+    setCheckedIngredients({});
+    setActiveRecipeTab('main');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleToggleLike = async (e, recipeId) => {
+    e.stopPropagation();
+    const alreadyLiked = likedIds.includes(recipeId);
+    const delta = alreadyLiked ? -1 : 1;
+
+    const currentRecipe = recipes.find((r) => r.id === recipeId);
+    const nextLikes = Math.max(0, (currentRecipe?.likes || 0) + delta);
+
+    setLikedIds((prev) =>
+      alreadyLiked ? prev.filter((id) => id !== recipeId) : [...prev, recipeId]
+    );
+
+    setRecipes((prev) =>
+      prev.map((r) => (r.id === recipeId ? { ...r, likes: nextLikes } : r))
+    );
+
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { error } = await supabase
+          .from('recipes')
+          .update({ likes: nextLikes })
+          .eq('id', recipeId);
+        if (error) throw error;
+      } catch (err) {
+        console.warn('Nepodarilo sa uložiť like do Supabase:', err);
+      }
+    }
+  };
+
+  const handleAdminAuthSubmit = (e) => {
+    e.preventDefault();
+    if (adminPasswordInput === 'kucharka2026' || adminPasswordInput === 'admin') {
+      setIsAdmin(true);
+      setShowAdminLogin(false);
+      setAdminPasswordInput('');
+      setAdminLoginError('');
+      showToast('Admin režim aktivovaný.');
+    } else {
+      setAdminLoginError('Nesprávne heslo. Skúste "kucharka2026" alebo "admin".');
+    }
+  };
+
+  const openNewRecipeEditor = () => {
+    if (!isAdmin) {
+      setShowAdminLogin(true);
+      return;
+    }
+    setEditingRecipeId(null);
+    setFormTitle('');
+    setFormCategory('Hlavné jedlá');
+    setFormPrepTime(30);
+    setFormDifficulty('Ľahká');
+    setFormServings(4);
+    setFormDescription('');
+    setFormCoverImage('');
+    setFormIsWeekly(false);
+    setFormFilterTags([]);
+    setFormMainIngredients([{ id: `ing-${Date.now()}`, amount: 500, unit: 'g', name: '' }]);
+    setFormSideIngredients([]);
+    setFormMainSteps([{ id: `step-${Date.now()}`, text: '', photos: [] }]);
+    setFormSideSteps([]);
+    setFormError('');
+    setEditorOpen(true);
+  };
+
+  const openEditRecipeEditor = (recipe) => {
+    if (!isAdmin) {
+      setShowAdminLogin(true);
+      return;
+    }
+    const allIngs = getAllIngredients(recipe);
+    const mainIngs = Array.isArray(recipe.ingredients)
+      ? recipe.ingredients
+      : recipe.ingredients?.main || [];
+    const sideIngs = Array.isArray(recipe.ingredients)
+      ? []
+      : recipe.ingredients?.side || [];
+
+    const mainSteps = Array.isArray(recipe.steps)
+      ? recipe.steps
+      : recipe.steps?.main || [];
+    const sideSteps = Array.isArray(recipe.steps)
+      ? []
+      : recipe.steps?.side || [];
+
+    setEditingRecipeId(recipe.id);
+    setFormTitle(recipe.title || '');
+    setFormCategory(recipe.category || 'Hlavné jedlá');
+    setFormPrepTime(recipe.prepTime || 30);
+    setFormDifficulty(recipe.difficulty || 'Ľahká');
+    setFormServings(recipe.servings || 4);
+    setFormDescription(recipe.description || '');
+    setFormCoverImage(recipe.coverImage || '');
+    setFormIsWeekly(Boolean(recipe.isRecipeOfTheWeek));
+    setFormFilterTags(
+      recipe.filterTags && recipe.filterTags.length > 0
+        ? recipe.filterTags
+        : detectSmartTagsFromIngredients(allIngs)
+    );
+    setFormMainIngredients(
+      mainIngs.length > 0
+        ? mainIngs.map((i, idx) => ({ ...i, id: i.id || `m-ing-${idx}` }))
+        : [{ id: 'm-ing-0', amount: 200, unit: 'g', name: '' }]
+    );
+    setFormSideIngredients(
+      sideIngs.map((i, idx) => ({ ...i, id: i.id || `s-ing-${idx}` }))
+    );
+    setFormMainSteps(
+      mainSteps.length > 0
+        ? mainSteps.map((s, idx) => ({ ...s, id: s.id || `m-step-${idx}`, photos: s.photos || [] }))
+        : [{ id: 'm-step-0', text: '', photos: [] }]
+    );
+    setFormSideSteps(
+      sideSteps.map((s, idx) => ({ ...s, id: s.id || `s-step-${idx}`, photos: s.photos || [] }))
+    );
+    setFormError('');
+    setEditorOpen(true);
+  };
+
+  const handleAutoDetectFormTags = () => {
+    const detected = detectSmartTagsFromIngredients([
+      ...formMainIngredients,
+      ...formSideIngredients
+    ]);
+    setFormFilterTags(detected);
+    showToast(
+      detected.length > 0
+        ? `Rozpoznaných ${detected.length} hlavných surovín.`
+        : 'Nenašli sa žiadne známe hlavné suroviny.'
+    );
+  };
+
+  const toggleFormFilterTag = (tagId) => {
+    setFormFilterTags((prev) =>
+      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]
+    );
+  };
+
+  const handleSaveRecipe = async (e) => {
+    e.preventDefault();
+    if (!formTitle.trim()) {
+      setFormError('Prosím, zadajte názov receptu.');
+      return;
+    }
+
+    const cleanedMainIngs = formMainIngredients
+      .filter((i) => i.name && i.name.trim() !== '')
+      .map((i, idx) => ({
+        id: i.id || `ing-m-${idx}-${Date.now()}`,
+        amount: Number(i.amount) || 0,
+        unit: i.unit || 'g',
+        name: i.name.trim()
+      }));
+
+    const cleanedSideIngs = formSideIngredients
+      .filter((i) => i.name && i.name.trim() !== '')
+      .map((i, idx) => ({
+        id: i.id || `ing-s-${idx}-${Date.now()}`,
+        amount: Number(i.amount) || 0,
+        unit: i.unit || 'g',
+        name: i.name.trim()
+      }));
+
+    const cleanedMainSteps = formMainSteps
+      .filter((s) => s.text && s.text.trim() !== '')
+      .map((s, idx) => ({
+        id: s.id || `step-m-${idx}-${Date.now()}`,
+        text: s.text.trim(),
+        photos: Array.isArray(s.photos) ? s.photos.filter(Boolean) : []
+      }));
+
+    const cleanedSideSteps = formSideSteps
+      .filter((s) => s.text && s.text.trim() !== '')
+      .map((s, idx) => ({
+        id: s.id || `step-s-${idx}-${Date.now()}`,
+        text: s.text.trim(),
+        photos: Array.isArray(s.photos) ? s.photos.filter(Boolean) : []
+      }));
+
+    const computedTags =
+      formFilterTags.length > 0
+        ? formFilterTags
+        : detectSmartTagsFromIngredients([...cleanedMainIngs, ...cleanedSideIngs]);
+
+    const existing = editingRecipeId
+      ? recipes.find((r) => r.id === editingRecipeId)
+      : null;
+
+    const recipePayload = {
+      id: editingRecipeId || `rec-${Date.now()}`,
+      title: formTitle.trim(),
+      category: formCategory,
+      prepTime: Number(formPrepTime) || 30,
+      difficulty: formDifficulty,
+      servings: Number(formServings) || 4,
+      likes: existing ? existing.likes : 0,
+      isRecipeOfTheWeek: Boolean(formIsWeekly),
+      createdAt: existing ? existing.createdAt : new Date().toISOString(),
+      description: formDescription.trim(),
+      coverImage:
+        formCoverImage.trim() ||
+        'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=1200&q=80',
+      filterTags: computedTags,
+      ingredients: {
+        main: cleanedMainIngs,
+        side: cleanedSideIngs
+      },
+      steps: {
+        main:
+          cleanedMainSteps.length > 0
+            ? cleanedMainSteps
+            : [{ id: `step-default-${Date.now()}`, text: 'Postup prípravy podľa chuti.', photos: [] }],
+        side: cleanedSideSteps
+      }
+    };
+
+    let updatedRecipes;
+    if (editingRecipeId) {
+      updatedRecipes = recipes.map((r) => {
+        if (r.id === editingRecipeId) return recipePayload;
+        if (formIsWeekly && r.isRecipeOfTheWeek) {
+          return { ...r, isRecipeOfTheWeek: false };
+        }
+        return r;
+      });
+    } else {
+      updatedRecipes = [
+        recipePayload,
+        ...recipes.map((r) =>
+          formIsWeekly && r.isRecipeOfTheWeek ? { ...r, isRecipeOfTheWeek: false } : r
+        )
+      ];
+    }
+
+    setRecipes(updatedRecipes);
+    setEditorOpen(false);
+    setSelectedRecipeId(recipePayload.id);
+    setDetailServings(recipePayload.servings);
+
+    if (isSupabaseConfigured && supabase) {
+      setIsSyncingDb(true);
+      try {
+        if (formIsWeekly) {
+          await supabase
+            .from('recipes')
+            .update({ is_recipe_of_the_week: false })
+            .neq('id', recipePayload.id);
+        }
+
+        const { error } = await supabase
+          .from('recipes')
+          .upsert(mapRecipeToDbRow(recipePayload), { onConflict: 'id' });
+
+        if (error) throw error;
+        setDbStatus('connected');
+        setDbErrorMsg('');
+        showToast(
+          editingRecipeId
+            ? 'Recept bol aktualizovaný v Supabase.'
+            : 'Nový recept bol uložený do Supabase.'
+        );
+      } catch (err) {
+        console.error('Supabase save error:', err);
+        setDbStatus('error');
+        setDbErrorMsg(err?.message || 'Chyba pri ukladaní do Supabase');
+        showToast('Uložené lokálne (chyba synchronizácie so Supabase).');
+      } finally {
+        setIsSyncingDb(false);
+      }
+    } else {
+      showToast(editingRecipeId ? 'Recept upravený.' : 'Nový recept pridaný.');
+    }
+  };
+
+  const handleDeleteRecipe = async (recipeId) => {
+    if (!isAdmin) {
+      setShowAdminLogin(true);
+      return;
+    }
+
+    setRecipes((prev) => prev.filter((r) => r.id !== recipeId));
+    if (selectedRecipeId === recipeId) {
+      setSelectedRecipeId(null);
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      setIsSyncingDb(true);
+      try {
+        const { error } = await supabase.from('recipes').delete().eq('id', recipeId);
+        if (error) throw error;
+        setDbStatus('connected');
+        setDbErrorMsg('');
+        showToast('Recept bol vymazaný zo Supabase.');
+      } catch (err) {
+        console.error('Supabase delete error:', err);
+        setDbStatus('error');
+        setDbErrorMsg(err?.message || 'Chyba pri mazaní zo Supabase');
+        showToast('Vymazané lokálne (chyba pri mazaní v Supabase).');
+      } finally {
+        setIsSyncingDb(false);
+      }
+    } else {
+      showToast('Recept bol vymazaný.');
+    }
+  };
+
+  const handleResetDemoRecipes = () => {
+    if (!isAdmin) return;
+    setRecipes(INITIAL_RECIPES);
+    setSelectedRecipeId(null);
+    showToast('Obnovených 13 prednastavených receptov.');
+  };
+
+  const handleExportJson = () => {
+    const dataStr =
+      'data:text/json;charset=utf-8,' +
+      encodeURIComponent(JSON.stringify(recipes, null, 2));
+    const dlAnchor = document.createElement('a');
+    dlAnchor.setAttribute('href', dataStr);
+    dlAnchor.setAttribute('download', 'moja-kucharka-recepty.json');
+    document.body.appendChild(dlAnchor);
+    dlAnchor.click();
+    dlAnchor.remove();
+    showToast('Recepty exportované do JSON.');
+  };
+
+  const addIngredientRow = (target) => {
+    const newRow = {
+      id: `ing-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      amount: 100,
+      unit: 'g',
+      name: ''
+    };
+    if (target === 'main') {
+      setFormMainIngredients((prev) => [...prev, newRow]);
+    } else {
+      setFormSideIngredients((prev) => [...prev, newRow]);
+    }
+  };
+
+  const updateIngredientRow = (target, id, field, value) => {
+    const updater = (list) =>
+      list.map((item) => (item.id === id ? { ...item, [field]: value } : item));
+    if (target === 'main') {
+      setFormMainIngredients(updater);
+    } else {
+      setFormSideIngredients(updater);
+    }
+  };
+
+  const removeIngredientRow = (target, id) => {
+    if (target === 'main') {
+      setFormMainIngredients((prev) => prev.filter((item) => item.id !== id));
+    } else {
+      setFormSideIngredients((prev) => prev.filter((item) => item.id !== id));
+    }
+  };
+
+  const addStepRow = (target) => {
+    const newStep = {
+      id: `step-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      text: '',
+      photos: []
+    };
+    if (target === 'main') {
+      setFormMainSteps((prev) => [...prev, newStep]);
+    } else {
+      setFormSideSteps((prev) => [...prev, newStep]);
+    }
+  };
+
+  const updateStepText = (target, id, text) => {
+    const updater = (list) =>
+      list.map((step) => (step.id === id ? { ...step, text } : step));
+    if (target === 'main') {
+      setFormMainSteps(updater);
+    } else {
+      setFormSideSteps(updater);
+    }
+  };
+
+  const addStepPhoto = (target, id, photoUrl) => {
+    const cleanUrl = photoUrl.trim();
+    if (!cleanUrl) return;
+    const updater = (list) =>
+      list.map((step) =>
+        step.id === id
+          ? { ...step, photos: [...(step.photos || []), cleanUrl] }
+          : step
+      );
+    if (target === 'main') {
+      setFormMainSteps(updater);
+    } else {
+      setFormSideSteps(updater);
+    }
+  };
+
+  const removeStepPhoto = (target, stepId, photoIndex) => {
+    const updater = (list) =>
+      list.map((step) =>
+        step.id === stepId
+          ? {
+              ...step,
+              photos: (step.photos || []).filter((_, idx) => idx !== photoIndex)
+            }
+          : step
+      );
+    if (target === 'main') {
+      setFormMainSteps(updater);
+    } else {
+      setFormSideSteps(updater);
+    }
+  };
+
+  const removeStepRow = (target, id) => {
+    if (target === 'main') {
+      setFormMainSteps((prev) => prev.filter((step) => step.id !== id));
+    } else {
+      setFormSideSteps((prev) => prev.filter((step) => step.id !== id));
+    }
+  };
+
+  const formatScaledAmount = (baseAmount, baseServings, targetServings) => {
+    const num = Number(baseAmount);
+    if (!num || Number.isNaN(num)) return baseAmount;
+    const ratio = (Number(targetServings) || 1) / (Number(baseServings) || 1);
+    const scaled = num * ratio;
+    const rounded = Math.round(scaled * 10) / 10;
+    return Number.isInteger(rounded) ? String(rounded) : String(rounded).replace('.', ',');
+  };
+
+  const toggleCheckedIngredient = (key) => {
+    setCheckedIngredients((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-stone-800 font-sans selection:bg-amber-200 selection:text-stone-900 flex flex-col">
+    <div
+      className="relative min-h-screen text-slate-800 transition-colors duration-500"
+      style={activeSeason.bgStyle}
+    >
+      <SeasonalBackgroundDecor themeId={activeSeason.id} />
+
+      {/* Toast notifikácia */}
       {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 bg-stone-900 text-white px-5 py-3 rounded-xl shadow-xl flex items-center gap-3 animate-bounce">
-          <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
-          <span className="text-sm font-medium">{toastMessage}</span>
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-medium text-white shadow-xl">
+          <Check className="h-4 w-4 text-emerald-400" />
+          <span>{toastMessage}</span>
         </div>
       )}
 
-      {isAdmin && (
-        <div className="bg-amber-600 text-white px-4 py-2 text-xs sm:text-sm">
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-medium">
-              <Unlock className="w-4 h-4" />
-              <span>Admin režim je aktívny – môžeš pridávať, upravovať a mazať recepty.</span>
+      {/* Horná navigácia */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedRecipeId(null);
+              setActiveTab('recipes');
+            }}
+            className="flex items-center gap-3 text-left group"
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500 text-white shadow-sm transition group-hover:scale-105 group-hover:bg-amber-600">
+              <ChefHat className="h-6 w-6" />
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={openNewRecipeModal}
-                className="bg-white text-amber-800 hover:bg-amber-50 px-3 py-1 rounded-lg font-semibold flex items-center gap-1.5 transition shadow-sm"
-              >
-                <Plus className="w-4 h-4" /> Pridať recept
-              </button>
-              <button
-                onClick={handleExportJSON}
-                title="Stiahnuť dáta vo formáte JSON (pripravené pre Supabase)"
-                className="bg-amber-700 hover:bg-amber-800 text-white px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Export JSON</span>
-              </button>
-              <button
-                onClick={handleResetDemoData}
-                title="Obnoviť pôvodné ukážkové recepty"
-                className="bg-amber-700 hover:bg-amber-800 text-white px-2.5 py-1 rounded-lg flex items-center gap-1 transition"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Reset dát</span>
-              </button>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xl font-bold tracking-tight text-slate-900">
+                  Moja Kuchárka
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                  <span>{activeSeason.badgeEmoji}</span>
+                  <span>{activeSeason.label}</span>
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Rodinné recepty, suroviny a overené postupy
+              </p>
             </div>
-          </div>
-        </div>
-      )}
+          </button>
 
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/80 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16 sm:h-20">
+          <nav className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
             <button
+              type="button"
               onClick={() => {
-                setActiveTab('domov');
                 setSelectedRecipeId(null);
+                setActiveTab('recipes');
               }}
-              className="flex items-center gap-3 text-left group focus:outline-none"
+              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+                activeTab === 'recipes' && !selectedRecipe
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
-                <svg
-                  viewBox="0 0 24 24"
-                  className="w-6 h-6 fill-none stroke-current"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z" />
-                  <line x1="6" y1="17" x2="18" y2="17" />
-                </svg>
-              </div>
-              <div>
-                <span className="block text-lg sm:text-xl font-extrabold tracking-tight text-stone-900">
-                  Moja <span className="text-amber-600">Kuchárka</span>
-                </span>
-                <span className="hidden sm:block text-[11px] text-stone-400 font-medium tracking-wider uppercase">
-                  Databáza receptov
-                </span>
-              </div>
+              <Utensils className="h-4 w-4" />
+              <span>Recepty</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedRecipeId(null);
+                setActiveTab('tips');
+              }}
+              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+                activeTab === 'tips'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Lightbulb className="h-4 w-4" />
+              <span>Tipy & Blog</span>
+            </button>
+          </nav>
 
-            <nav className="hidden md:flex items-center gap-1 bg-stone-100/80 p-1.5 rounded-2xl border border-stone-200/60">
-              {[
-                { id: 'domov', label: 'Domov' },
-                { id: 'recepty', label: `Recepty (${recipes.length})` },
-                { id: 'tipy', label: 'Tipy a triky' },
-                { id: 'blog', label: 'Blog' }
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => {
-                    setActiveTab(tab.id);
-                    setSelectedRecipeId(null);
-                  }}
-                  className={`px-4 py-2 rounded-xl text-sm font-semibold transition-all ${
-                    activeTab === tab.id
-                      ? 'bg-white text-amber-700 shadow-xs'
-                      : 'text-stone-600 hover:text-stone-900 hover:bg-white/50'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </nav>
-
-            <div className="flex items-center gap-2">
-              {isAdmin && (
-                <button
-                  onClick={openNewRecipeModal}
-                  className="hidden sm:flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 rounded-xl text-sm font-semibold transition shadow-xs"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Pridať</span>
-                </button>
-              )}
+          <div className="flex items-center gap-2">
+            {isAdmin && (
               <button
-                onClick={() => setIsAdmin((prev) => !prev)}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold border transition ${
-                  isAdmin
-                    ? 'bg-amber-50 border-amber-300 text-amber-800'
-                    : 'bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100'
-                }`}
+                type="button"
+                onClick={openNewRecipeEditor}
+                className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
               >
-                {isAdmin ? <Unlock className="w-4 h-4 text-amber-600" /> : <Lock className="w-4 h-4" />}
-                <span className="hidden sm:inline">{isAdmin ? 'Admin ZAP' : 'Admin režim'}</span>
+                <Plus className="h-4 w-4" />
+                <span>Pridať recept</span>
               </button>
-            </div>
-          </div>
+            )}
 
-          <div className="flex md:hidden items-center justify-between gap-1 pb-3 overflow-x-auto">
-            {[
-              { id: 'domov', label: 'Domov' },
-              { id: 'recepty', label: `Recepty (${recipes.length})` },
-              { id: 'tipy', label: 'Tipy a triky' },
-              { id: 'blog', label: 'Blog' }
-            ].map((tab) => (
+            {isAdmin ? (
               <button
-                key={tab.id}
+                type="button"
                 onClick={() => {
-                  setActiveTab(tab.id);
-                  setSelectedRecipeId(null);
+                  setIsAdmin(false);
+                  showToast('Admin režim bol vypnutý.');
                 }}
-                className={`flex-1 py-2 px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition ${
-                  activeTab === tab.id
-                    ? 'bg-amber-600 text-white shadow-xs'
-                    : 'bg-stone-100 text-stone-600'
-                }`}
+                className="flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900 transition hover:bg-amber-100"
+                title="Odhlásiť sa z admin režimu"
               >
-                {tab.label}
+                <Unlock className="h-4 w-4 text-amber-600" />
+                <span className="hidden sm:inline">Admin aktívny</span>
               </button>
-            ))}
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAdminLogin(true)}
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+                title="Prihlásiť sa ako správca"
+              >
+                <Lock className="h-4 w-4 text-slate-500" />
+                <span className="hidden sm:inline">Admin</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {activeTab === 'domov' && (
-          <div className="space-y-12">
-            {recipeOfTheWeek && (
-              <section>
-                <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-2">
-                    <span className="p-2 bg-amber-100 text-amber-700 rounded-xl">
-                      <Sparkles className="w-5 h-5" />
-                    </span>
-                    <h2 className="text-xl sm:text-2xl font-bold text-stone-900">Recept týždňa</h2>
-                  </div>
-                  <span className="text-xs font-semibold uppercase tracking-wider text-amber-700 bg-amber-100/80 px-3 py-1 rounded-full">
-                    Odporúčame vyskúšať
-                  </span>
-                </div>
-
-                <div
-                  onClick={() => setSelectedRecipeId(recipeOfTheWeek.id)}
-                  className="group cursor-pointer bg-white rounded-3xl overflow-hidden border border-stone-200/80 shadow-sm hover:shadow-xl transition-all duration-300 grid grid-cols-1 lg:grid-cols-12"
-                >
-                  <div className="lg:col-span-7 relative h-72 sm:h-96 lg:h-[430px] overflow-hidden">
-                    <img
-                      src={recipeOfTheWeek.coverImage}
-                      alt={recipeOfTheWeek.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    />
-                    <div className="absolute top-4 left-4 flex gap-2">
-                      <span className="bg-amber-600 text-white text-xs font-bold px-3.5 py-1.5 rounded-full shadow-md">
-                        ★ Recept týždňa
-                      </span>
-                      <span className="bg-white/95 backdrop-blur-xs text-stone-800 text-xs font-semibold px-3 py-1.5 rounded-full shadow-sm">
-                        {recipeOfTheWeek.category}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-5 p-6 sm:p-10 flex flex-col justify-between bg-gradient-to-br from-white to-amber-50/40">
-                    <div>
-                      <div className="flex items-center gap-4 text-sm text-stone-500 mb-4">
-                        <span className="flex items-center gap-1.5 font-medium">
-                          <Clock className="w-4 h-4 text-amber-600" />
-                          {recipeOfTheWeek.prepTime} min
-                        </span>
-                        <span className="flex items-center gap-1.5 font-medium">
-                          <Flame className="w-4 h-4 text-orange-500" />
-                          {recipeOfTheWeek.difficulty}
-                        </span>
-                        <span className="flex items-center gap-1.5 font-medium">
-                          <Users className="w-4 h-4 text-stone-400" />
-                          {recipeOfTheWeek.servings} porcie
-                        </span>
-                      </div>
-
-                      <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 leading-tight mb-4 group-hover:text-amber-700 transition-colors">
-                        {recipeOfTheWeek.title}
-                      </h1>
-
-                      <p className="text-stone-600 leading-relaxed mb-6 line-clamp-3">
-                        {recipeOfTheWeek.description}
-                      </p>
-
-                      <div className="mb-6">
-                        <p className="text-xs font-bold uppercase tracking-wider text-stone-400 mb-2">
-                          Hlavné suroviny:
-                        </p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {getRecipeEffectiveTags(recipeOfTheWeek).map((tagId) => {
-                            const tagObj = ALL_SMART_TAGS.find((t) => t.id === tagId);
-                            if (!tagObj) return null;
-                            return (
-                              <span
-                                key={tagId}
-                                className="text-xs bg-amber-100/70 text-amber-900 px-2.5 py-1 rounded-lg font-semibold"
-                              >
-                                {tagObj.label}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-4 border-t border-stone-200/70">
-                      <span className="inline-flex items-center gap-2 bg-stone-900 group-hover:bg-amber-600 text-white px-5 py-3 rounded-xl font-semibold text-sm transition-colors">
-                        Otvoriť recept
-                        <ChevronRight className="w-4 h-4" />
-                      </span>
-
-                      <button
-                        onClick={(e) => handleToggleLike(e, recipeOfTheWeek.id)}
-                        className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl border font-semibold text-sm transition ${
-                          likedIds.includes(recipeOfTheWeek.id)
-                            ? 'bg-rose-50 border-rose-200 text-rose-600'
-                            : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-50'
-                        }`}
-                      >
-                        <Heart
-                          className={`w-4 h-4 ${
-                            likedIds.includes(recipeOfTheWeek.id) ? 'fill-rose-500 text-rose-500' : ''
-                          }`}
-                        />
-                        <span>{recipeOfTheWeek.likes}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            )}
-
-            {latestRecipe && (
-              <section>
-                <div className="flex items-center gap-2 mb-4">
-                  <span className="p-2 bg-emerald-100 text-emerald-700 rounded-xl">
-                    <ChefHat className="w-5 h-5" />
-                  </span>
-                  <h2 className="text-xl sm:text-2xl font-bold text-stone-900">Najnovší pridaný recept</h2>
-                </div>
-
-                <div
-                  onClick={() => setSelectedRecipeId(latestRecipe.id)}
-                  className="group cursor-pointer bg-white rounded-2xl p-4 sm:p-6 border border-stone-200/80 shadow-xs hover:shadow-md transition flex flex-col sm:flex-row items-center gap-6"
-                >
-                  <div className="w-full sm:w-64 h-48 rounded-xl overflow-hidden shrink-0 relative">
-                    <img
-                      src={latestRecipe.coverImage}
-                      alt={latestRecipe.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <span className="absolute top-2.5 left-2.5 bg-emerald-600 text-white text-[11px] font-bold px-2.5 py-1 rounded-lg shadow-xs">
-                      NOVINKA
-                    </span>
-                  </div>
-
-                  <div className="flex-1 w-full">
-                    <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-stone-500 mb-2">
-                      <span className="text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md">
-                        {latestRecipe.category}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" /> {latestRecipe.prepTime} min
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Utensils className="w-3.5 h-3.5" /> {getAllIngredients(latestRecipe).length} ingrediencií
-                      </span>
-                    </div>
-
-                    <h3 className="text-xl font-bold text-stone-900 group-hover:text-amber-700 transition-colors mb-2">
-                      {latestRecipe.title}
-                    </h3>
-                    <p className="text-stone-600 text-sm line-clamp-2 mb-4">{latestRecipe.description}</p>
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-amber-700 group-hover:translate-x-1 transition-transform inline-flex items-center gap-1">
-                        Zobraziť postup <ChevronRight className="w-4 h-4" />
-                      </span>
-                      <span className="text-xs text-stone-400">
-                        Pridané: {new Date(latestRecipe.createdAt).toLocaleDateString('sk-SK')}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            )}
-
-            <section>
-              <div className="flex items-center justify-between mb-5">
-                <div className="flex items-center gap-2">
-                  <span className="p-2 bg-rose-100 text-rose-600 rounded-xl">
-                    <Heart className="w-5 h-5 fill-rose-600" />
-                  </span>
-                  <h2 className="text-xl sm:text-2xl font-bold text-stone-900">Najobľúbenejšie recepty</h2>
-                </div>
+      {/* Admin panel lišta ak je prihlásený */}
+      {isAdmin && (
+        <div className="relative z-20 border-b border-amber-200 bg-amber-50/95 backdrop-blur-sm">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2 text-xs sm:px-6">
+            <div className="flex flex-wrap items-center gap-2 text-amber-900">
+              <span className="font-semibold">Správcovský režim:</span>
+              <span>Môžete pridávať, upravovať, mazať recepty alebo preklopiť dáta do Supabase.</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isSupabaseConfigured && (
                 <button
-                  onClick={() => setActiveTab('recepty')}
-                  className="text-sm font-semibold text-amber-700 hover:text-amber-800 flex items-center gap-1"
+                  type="button"
+                  onClick={handlePushLocalToSupabase}
+                  disabled={isSyncingDb}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
                 >
-                  Všetky recepty <ChevronRight className="w-4 h-4" />
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{isSyncingDb ? 'Preklápanie...' : 'Preklopiť do DB'}</span>
                 </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {popularRecipes.map((rec) => (
-                  <RecipeCard
-                    key={rec.id}
-                    recipe={rec}
-                    isLiked={likedIds.includes(rec.id)}
-                    isAdmin={isAdmin}
-                    onSelect={() => setSelectedRecipeId(rec.id)}
-                    onToggleLike={(e) => handleToggleLike(e, rec.id)}
-                    onEdit={(e) => {
-                      e.stopPropagation();
-                      setEditingRecipe(rec);
-                    }}
-                    onDelete={(e) => {
-                      e.stopPropagation();
-                      handleDeleteRecipe(rec.id);
-                    }}
-                  />
-                ))}
-              </div>
-            </section>
-          </div>
-        )}
-
-        {activeTab === 'recepty' && (
-          <div className="space-y-8">
-            <div className="bg-white rounded-3xl p-6 sm:p-8 border border-stone-200/80 shadow-xs space-y-6">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900">
-                    Databáza receptov
-                  </h1>
-                  <p className="text-stone-500 text-sm mt-1">
-                    Naklikaj si hlavné suroviny, z ktorých chceš variť – zobrazia sa len recepty, ktoré obsahujú všetky zvolené položky.
-                  </p>
-                </div>
-
-                <div className="relative w-full md:w-80">
-                  <Search className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Hľadať podľa názvu (napr. rezeň, segedín)..."
-                    className="w-full pl-10 pr-9 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
-                  />
-                  {searchQuery && (
-                    <button
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`px-4 py-2 rounded-xl text-sm font-semibold whitespace-nowrap transition ${
-                      selectedCategory === cat
-                        ? 'bg-stone-900 text-white shadow-xs'
-                        : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-
-              <div className="pt-5 border-t border-stone-100 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <span className="p-1.5 bg-amber-100 text-amber-700 rounded-lg">
-                      <Filter className="w-4 h-4" />
-                    </span>
-                    <div>
-                      <span className="text-sm font-extrabold text-stone-900">
-                        Smart Filter hlavných surovín
-                      </span>
-                      <span className="hidden sm:inline text-xs text-stone-400 ml-2">
-                        (bez soli, korenia, byliniek či oleja)
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    {selectedSmartTags.length > 0 && (
-                      <>
-                        <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1 rounded-full">
-                          Zvolené: {selectedSmartTags.length} • Nájdené recepty: {filteredRecipes.length}
-                        </span>
-                        <button
-                          onClick={() => setSelectedSmartTags([])}
-                          className="text-xs text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1"
-                        >
-                          <X className="w-3.5 h-3.5" /> Zrušiť výber
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {SMART_FILTER_GROUPS.map((group) => (
-                    <div
-                      key={group.id}
-                      className="bg-stone-50/90 rounded-2xl p-4 border border-stone-200/70 space-y-2.5"
-                    >
-                      <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-stone-500">
-                        <span className="text-base">{group.emoji}</span>
-                        <span>{group.title}</span>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {group.items.map((item) => {
-                          const isSelected = selectedSmartTags.includes(item.id);
-                          const count = tagCounts[item.id] || 0;
-                          return (
-                            <button
-                              key={item.id}
-                              onClick={() => toggleSmartTagFilter(item.id)}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition border ${
-                                isSelected
-                                  ? 'bg-amber-600 border-amber-600 text-white shadow-xs'
-                                  : count === 0
-                                  ? 'bg-white/60 border-stone-200/60 text-stone-400 hover:border-stone-300'
-                                  : 'bg-white border-stone-200 text-stone-700 hover:border-amber-400 hover:text-amber-800'
-                              }`}
-                            >
-                              {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                              <span>{item.label}</span>
-                              <span
-                                className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                                  isSelected
-                                    ? 'bg-amber-700 text-amber-100'
-                                    : 'bg-stone-100 text-stone-500'
-                                }`}
-                              >
-                                {count}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-sm text-stone-600 font-medium">
-                    Nájdené recepty: <strong className="text-stone-900 text-base">{filteredRecipes.length}</strong>
-                  </p>
-                  {selectedSmartTags.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 ml-1">
-                      <span className="text-xs text-stone-400">pre kombináciu:</span>
-                      {selectedSmartTags.map((tId) => {
-                        const tagObj = ALL_SMART_TAGS.find((t) => t.id === tId);
-                        if (!tagObj) return null;
-                        return (
-                          <span
-                            key={tId}
-                            onClick={() => toggleSmartTagFilter(tId)}
-                            className="cursor-pointer inline-flex items-center gap-1 text-xs font-bold bg-amber-100 text-amber-900 px-2.5 py-0.5 rounded-full hover:bg-amber-200 transition"
-                          >
-                            {tagObj.label} <X className="w-3 h-3" />
-                          </span>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {isAdmin && (
-                  <button
-                    onClick={openNewRecipeModal}
-                    className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-sm font-semibold transition"
-                  >
-                    <Plus className="w-4 h-4" /> Nový recept
-                  </button>
-                )}
-              </div>
-
-              {filteredRecipes.length === 0 ? (
-                <div className="bg-white rounded-3xl p-12 text-center border border-stone-200/80">
-                  <div className="w-16 h-16 bg-stone-100 rounded-2xl flex items-center justify-center mx-auto mb-4 text-stone-400">
-                    <Search className="w-8 h-8" />
-                  </div>
-                  <h3 className="text-lg font-bold text-stone-900 mb-1">
-                    Pre túto kombináciu surovín zatiaľ nemáme recept
-                  </h3>
-                  <p className="text-stone-500 text-sm max-w-md mx-auto mb-5">
-                    Skús odobrať niektorú zo zvolených surovín v Smart Filtri alebo zmeň kategóriu jedla.
-                  </p>
-                  <button
-                    onClick={() => {
-                      setSearchQuery('');
-                      setSelectedCategory('Všetky');
-                      setSelectedSmartTags([]);
-                    }}
-                    className="bg-stone-900 text-white px-5 py-2.5 rounded-xl text-sm font-semibold hover:bg-stone-800 transition"
-                  >
-                    Vymazať všetky filtre
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {filteredRecipes.map((rec) => (
-                    <RecipeCard
-                      key={rec.id}
-                      recipe={rec}
-                      isLiked={likedIds.includes(rec.id)}
-                      isAdmin={isAdmin}
-                      onSelect={() => setSelectedRecipeId(rec.id)}
-                      onToggleLike={(e) => handleToggleLike(e, rec.id)}
-                      onEdit={(e) => {
-                        e.stopPropagation();
-                        setEditingRecipe(rec);
-                      }}
-                      onDelete={(e) => {
-                        e.stopPropagation();
-                        handleDeleteRecipe(rec.id);
-                      }}
-                    />
-                  ))}
-                </div>
               )}
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetDemoRecipes}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Obnoviť 13 ukážkových</span>
+              </button>
             </div>
           </div>
-        )}
-
-        {activeTab === 'tipy' && (
-          <PlaceholderSection
-            icon={<Lightbulb className="w-10 h-10 text-amber-600" />}
-            title="Tipy a triky v kuchyni"
-            subtitle="Túto sekciu pre teba práve pripravujeme. Čoskoro tu nájdeš overené kuchárske rady, ako zachrániť presolenú polievku, ako správne nabrúsiť nože či ako skladovať bylinky."
-            onBack={() => setActiveTab('recepty')}
-          />
-        )}
-
-        {activeTab === 'blog' && (
-          <PlaceholderSection
-            icon={<BookOpen className="w-10 h-10 text-amber-600" />}
-            title="Kulinársky Blog"
-            subtitle="Stránka blogu je momentálne prázdna – čoskoro tu pribudnú články o sezónnych surovinách, recenzie kuchynského vybavenia a príbehy spoza sporáka."
-            onBack={() => setActiveTab('recepty')}
-          />
-        )}
-      </main>
-
-      <footer className="bg-white border-t border-stone-200/80 mt-16">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-stone-500">
-          <div className="flex items-center gap-2">
-            <ChefHat className="w-5 h-5 text-amber-600" />
-            <span className="font-bold text-stone-800">Moja Kuchárka</span>
-            <span>• Databáza receptov</span>
-          </div>
-          <div>Pripravené na napojenie na Supabase & Vercel</div>
         </div>
-      </footer>
-
-      {selectedRecipe && (
-        <RecipeDetailModal
-          recipe={selectedRecipe}
-          isLiked={likedIds.includes(selectedRecipe.id)}
-          isAdmin={isAdmin}
-          onClose={() => setSelectedRecipeId(null)}
-          onToggleLike={(e) => handleToggleLike(e, selectedRecipe.id)}
-          onEdit={() => {
-            const toEdit = selectedRecipe;
-            setSelectedRecipeId(null);
-            setEditingRecipe(toEdit);
-          }}
-          onDelete={() => handleDeleteRecipe(selectedRecipe.id)}
-          onOpenLightbox={(url) => setLightboxImage(url)}
-        />
       )}
 
-      {editingRecipe && (
-        <RecipeEditorModal
-          initialRecipe={editingRecipe}
-          onClose={() => setEditingRecipe(null)}
-          onSave={handleSaveRecipe}
-        />
-      )}
-
-      {lightboxImage && (
-        <div
-          onClick={() => setLightboxImage(null)}
-          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 cursor-zoom-out"
-        >
-          <button
-            onClick={() => setLightboxImage(null)}
-            className="absolute top-5 right-5 bg-white/10 hover:bg-white/20 text-white p-2.5 rounded-full"
-          >
-            <X className="w-6 h-6" />
-          </button>
-          <img
-            src={lightboxImage}
-            alt="Detail postupu"
-            className="max-w-full max-h-[90vh] rounded-2xl object-contain shadow-2xl"
-          />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function RecipeCard({ recipe, isLiked, isAdmin, onSelect, onToggleLike, onEdit, onDelete }) {
-  const effectiveTags =
-    Array.isArray(recipe.filterTags) && recipe.filterTags.length > 0
-      ? recipe.filterTags
-      : detectSmartTagsFromIngredients(recipe.ingredients);
-
-  return (
-    <div
-      onClick={onSelect}
-      className="group cursor-pointer bg-white rounded-2xl overflow-hidden border border-stone-200/80 shadow-xs hover:shadow-lg transition-all duration-300 flex flex-col justify-between"
-    >
-      <div>
-        <div className="relative h-52 overflow-hidden">
-          <img
-            src={recipe.coverImage}
-            alt={recipe.title}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-          />
-          <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
-            <span className="bg-white/95 backdrop-blur-xs text-stone-800 text-xs font-bold px-2.5 py-1 rounded-lg shadow-xs">
-              {recipe.category}
-            </span>
-            {recipe.isRecipeOfTheWeek && (
-              <span className="bg-amber-600 text-white text-xs font-bold px-2.5 py-1 rounded-lg shadow-xs">
-                ★ Týždňa
-              </span>
-            )}
-          </div>
-
-          <button
-            onClick={onToggleLike}
-            className={`absolute top-3 right-3 p-2 rounded-full backdrop-blur-xs shadow-xs transition ${
-              isLiked
-                ? 'bg-rose-500 text-white'
-                : 'bg-white/90 text-stone-600 hover:text-rose-500'
-            }`}
-          >
-            <Heart className={`w-4 h-4 ${isLiked ? 'fill-white' : ''}`} />
-          </button>
-        </div>
-
-        <div className="p-5">
-          <div className="flex items-center gap-3 text-xs text-stone-500 font-medium mb-2">
-            <span className="flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-amber-600" /> {recipe.prepTime} min
-            </span>
-            <span>•</span>
-            <span>{recipe.difficulty}</span>
-            <span>•</span>
-            <span className="flex items-center gap-1">
-              <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500" /> {recipe.likes}
-            </span>
-          </div>
-
-          <h3 className="text-lg font-bold text-stone-900 group-hover:text-amber-700 transition-colors line-clamp-2 mb-2">
-            {recipe.title}
-          </h3>
-
-          <p className="text-stone-500 text-xs line-clamp-2 mb-4">{recipe.description}</p>
-        </div>
-      </div>
-
-      <div className="px-5 pb-5 pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
-        <div className="flex flex-wrap gap-1 overflow-hidden max-h-6">
-          {effectiveTags.slice(0, 3).map((tagId) => {
-            const tagObj = ALL_SMART_TAGS.find((t) => t.id === tagId);
-            if (!tagObj) return null;
-            return (
-              <span
-                key={tagId}
-                className="text-[11px] bg-stone-100 text-stone-600 px-2 py-0.5 rounded-md font-medium"
-              >
-                {tagObj.label}
-              </span>
-            );
-          })}
-          {effectiveTags.length > 3 && (
-            <span className="text-[11px] text-stone-400 font-medium">
-              +{effectiveTags.length - 3}
-            </span>
-          )}
-        </div>
-
-        {isAdmin && (
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              onClick={onEdit}
-              title="Upraviť recept"
-              className="p-1.5 text-stone-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition"
-            >
-              <Edit3 className="w-4 h-4" />
-            </button>
-            <button
-              onClick={onDelete}
-              title="Vymazať recept"
-              className="p-1.5 text-stone-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function PlaceholderSection({ icon, title, subtitle, onBack }) {
-  return (
-    <div className="bg-white rounded-3xl p-10 sm:p-16 text-center border border-stone-200/80 shadow-xs max-w-2xl mx-auto my-8">
-      <div className="w-20 h-20 bg-amber-50 rounded-3xl flex items-center justify-center mx-auto mb-6 border border-amber-100">
-        {icon}
-      </div>
-      <span className="inline-block text-xs font-bold uppercase tracking-widest text-amber-700 bg-amber-100/70 px-3 py-1 rounded-full mb-3">
-        Pripravujeme
-      </span>
-      <h1 className="text-2xl sm:text-3xl font-extrabold text-stone-900 mb-3">{title}</h1>
-      <p className="text-stone-500 leading-relaxed mb-8">{subtitle}</p>
-      <button
-        onClick={onBack}
-        className="inline-flex items-center gap-2 bg-stone-900 hover:bg-amber-600 text-white px-6 py-3 rounded-xl font-semibold text-sm transition"
-      >
-        Prejsť na databázu receptov
-        <ChevronRight className="w-4 h-4" />
-      </button>
-    </div>
-  );
-}
-
-function RecipeDetailModal({
-  recipe,
-  isLiked,
-  isAdmin,
-  onClose,
-  onToggleLike,
-  onEdit,
-  onDelete,
-  onOpenLightbox
-}) {
-  const [servings, setServings] = useState(recipe.servings || 4);
-  const [checkedIngredients, setCheckedIngredients] = useState({});
-
-  const ratio = servings / (recipe.servings || 1);
-
-  const mainIngredients = Array.isArray(recipe.ingredients)
-    ? recipe.ingredients
-    : recipe.ingredients?.main || [];
-  const sideIngredients = Array.isArray(recipe.ingredients)
-    ? []
-    : recipe.ingredients?.side || [];
-
-  const mainSteps = Array.isArray(recipe.steps) ? recipe.steps : recipe.steps?.main || [];
-  const sideSteps = Array.isArray(recipe.steps) ? [] : recipe.steps?.side || [];
-
-  const hasSideSection = sideIngredients.length > 0 || sideSteps.length > 0;
-
-  const toggleIngredientCheck = (id) => {
-    setCheckedIngredients((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const formatAmount = (amount) => {
-    if (!amount) return '';
-    const val = amount * ratio;
-    return Number.isInteger(val) ? val : val.toFixed(1).replace('.0', '');
-  };
-
-  const renderIngredientList = (items) => (
-    <ul className="space-y-2.5">
-      {items.map((ing) => {
-        const isChecked = !!checkedIngredients[ing.id];
-        return (
-          <li
-            key={ing.id}
-            onClick={() => toggleIngredientCheck(ing.id)}
-            className={`cursor-pointer flex items-center gap-3 p-2.5 rounded-xl transition ${
-              isChecked
-                ? 'bg-white/50 text-stone-400 line-through'
-                : 'bg-white text-stone-800 shadow-2xs hover:bg-amber-100/40'
-            }`}
-          >
-            <div
-              className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
-                isChecked
-                  ? 'bg-emerald-500 border-emerald-500 text-white'
-                  : 'border-stone-300'
-              }`}
-            >
-              {isChecked && <Check className="w-3.5 h-3.5" />}
-            </div>
-            <span className="text-sm font-medium">
-              {ing.amount ? (
-                <strong className="font-bold text-amber-800 mr-1.5">
-                  {formatAmount(ing.amount)} {ing.unit}
-                </strong>
-              ) : null}
-              {ing.name}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
-  );
-
-  const renderStepsList = (stepsList, badgePrefix = '') => (
-    <div className="space-y-5">
-      {stepsList.map((step, index) => (
-        <div
-          key={step.id}
-          className="bg-stone-50 rounded-2xl p-5 border border-stone-200/80 space-y-4"
-        >
-          <div className="flex items-start gap-3.5">
-            <span className="px-2.5 h-8 rounded-xl bg-amber-600 text-white font-extrabold text-xs flex items-center justify-center shrink-0 mt-0.5">
-              {badgePrefix ? `${badgePrefix} ${index + 1}` : index + 1}
-            </span>
-            <p className="text-stone-700 leading-relaxed text-sm sm:text-base">
-              {step.text}
-            </p>
-          </div>
-
-          {step.photos && step.photos.length > 0 && (
-            <div
-              className={`grid gap-3 pt-1 ${
-                step.photos.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
-              }`}
-            >
-              {step.photos.map((photoUrl, pIdx) => (
-                <div
-                  key={pIdx}
-                  onClick={() => onOpenLightbox(photoUrl)}
-                  className="group relative rounded-xl overflow-hidden border border-stone-200 cursor-zoom-in h-48 sm:h-56"
-                >
-                  <img
-                    src={photoUrl}
-                    alt={`Krok ${index + 1} - foto ${pIdx + 1}`}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <span className="absolute bottom-2 right-2 bg-black/60 text-white text-[11px] px-2.5 py-1 rounded-lg opacity-0 group-hover:opacity-100 transition">
-                    Zväčšiť fotku
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-
-  return (
-    <div className="fixed inset-0 z-40 bg-stone-900/75 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 flex justify-center items-start">
-      <div className="bg-white w-full max-w-4xl rounded-3xl overflow-hidden shadow-2xl border border-stone-200 my-4">
-        <div className="relative h-64 sm:h-96">
-          <img
-            src={recipe.coverImage}
-            alt={recipe.title}
-            className="w-full h-full object-cover"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
-
-          <button
-            onClick={onClose}
-            className="absolute top-4 left-4 bg-white/95 hover:bg-white text-stone-900 px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-1.5 shadow-md transition"
-          >
-            <ArrowLeft className="w-4 h-4" /> Späť
-          </button>
-
-          <div className="absolute top-4 right-4 flex items-center gap-2">
-            <button
-              onClick={onToggleLike}
-              className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-1.5 shadow-md transition ${
-                isLiked ? 'bg-rose-500 text-white' : 'bg-white/95 text-stone-800 hover:bg-white'
-              }`}
-            >
-              <Heart className={`w-4 h-4 ${isLiked ? 'fill-white' : ''}`} />
-              <span>{recipe.likes}</span>
-            </button>
-
-            {isAdmin && (
-              <>
-                <button
-                  onClick={onEdit}
-                  className="bg-amber-500 hover:bg-amber-600 text-white p-2.5 rounded-xl shadow-md transition"
-                  title="Upraviť recept"
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={onDelete}
-                  className="bg-rose-600 hover:bg-rose-700 text-white p-2.5 rounded-xl shadow-md transition"
-                  title="Vymazať recept"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </>
-            )}
-          </div>
-
-          <div className="absolute bottom-6 left-6 right-6 text-white">
-            <div className="flex flex-wrap items-center gap-2 mb-2">
-              <span className="bg-amber-600 text-xs font-bold px-3 py-1 rounded-full">
-                {recipe.category}
-              </span>
-              <span className="bg-black/50 backdrop-blur-xs text-xs font-medium px-3 py-1 rounded-full flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5" /> {recipe.prepTime} min
-              </span>
-              <span className="bg-black/50 backdrop-blur-xs text-xs font-medium px-3 py-1 rounded-full flex items-center gap-1">
-                <Flame className="w-3.5 h-3.5" /> {recipe.difficulty}
-              </span>
-            </div>
-            <h1 className="text-2xl sm:text-4xl font-extrabold leading-tight">{recipe.title}</h1>
-          </div>
-        </div>
-
-        <div className="p-6 sm:p-10 space-y-10">
-          {recipe.description && (
-            <p className="text-stone-600 text-base sm:text-lg leading-relaxed border-l-4 border-amber-500 pl-4">
-              {recipe.description}
-            </p>
-          )}
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            <div className="lg:col-span-5 bg-amber-50/60 rounded-2xl p-6 border border-amber-200/60 h-fit space-y-6">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-extrabold text-stone-900">Ingrediencie</h2>
-                <div className="flex items-center gap-2 bg-white px-2.5 py-1 rounded-xl border border-amber-200">
-                  <button
-                    onClick={() => setServings((s) => Math.max(1, s - 1))}
-                    className="w-6 h-6 rounded-lg bg-stone-100 hover:bg-amber-100 font-bold text-stone-700"
-                  >
-                    -
-                  </button>
-                  <span className="text-xs font-bold text-stone-800 min-w-[60px] text-center">
-                    {servings} {servings === 1 ? 'porcia' : servings < 5 ? 'porcie' : 'porcií'}
-                  </span>
-                  <button
-                    onClick={() => setServings((s) => s + 1)}
-                    className="w-6 h-6 rounded-lg bg-stone-100 hover:bg-amber-100 font-bold text-stone-700"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-2.5">
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-amber-600" />
-                  Hlavná zložka
-                </h3>
-                {renderIngredientList(mainIngredients)}
-              </div>
-
-              {sideIngredients.length > 0 && (
-                <div className="space-y-2.5 pt-4 border-t border-amber-200/80">
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-600" />
-                    Príloha
-                  </h3>
-                  {renderIngredientList(sideIngredients)}
-                </div>
-              )}
-            </div>
-
-            <div className="lg:col-span-7 space-y-8">
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xl font-extrabold text-stone-900">
-                    {hasSideSection ? 'Postup – Hlavná zložka' : 'Postup prípravy'}
-                  </h2>
-                  {hasSideSection && (
-                    <span className="text-xs font-bold text-amber-800 bg-amber-100 px-2.5 py-1 rounded-full">
-                      Hlavná zložka
-                    </span>
-                  )}
-                </div>
-                {renderStepsList(mainSteps, hasSideSection ? 'H' : '')}
-              </div>
-
-              {sideSteps.length > 0 && (
-                <div className="space-y-4 pt-6 border-t border-stone-200">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-xl font-extrabold text-stone-900">
-                      Postup – Príloha
-                    </h2>
-                    <span className="text-xs font-bold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-full">
-                      Príloha
-                    </span>
-                  </div>
-                  {renderStepsList(sideSteps, 'P')}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function RecipeEditorModal({ initialRecipe, onClose, onSave }) {
-  const normalizedInitialIngredients = Array.isArray(initialRecipe.ingredients)
-    ? { main: initialRecipe.ingredients, side: [] }
-    : {
-        main:
-          initialRecipe.ingredients?.main && initialRecipe.ingredients.main.length > 0
-            ? initialRecipe.ingredients.main
-            : [{ id: `ing-m-${Date.now()}`, amount: 200, unit: 'g', name: '' }],
-        side: initialRecipe.ingredients?.side || []
-      };
-
-  const normalizedInitialSteps = Array.isArray(initialRecipe.steps)
-    ? { main: initialRecipe.steps, side: [] }
-    : {
-        main:
-          initialRecipe.steps?.main && initialRecipe.steps.main.length > 0
-            ? initialRecipe.steps.main
-            : [{ id: `step-m-${Date.now()}`, text: '', photos: [] }],
-        side: initialRecipe.steps?.side || []
-      };
-
-  const [formData, setFormData] = useState(() => ({
-    ...initialRecipe,
-    ingredients: normalizedInitialIngredients,
-    steps: normalizedInitialSteps,
-    filterTags:
-      initialRecipe.filterTags && initialRecipe.filterTags.length > 0
-        ? initialRecipe.filterTags
-        : detectSmartTagsFromIngredients(normalizedInitialIngredients)
-  }));
-
-  const [manualTagOverride, setManualTagOverride] = useState(
-    Boolean(initialRecipe.id && initialRecipe.filterTags?.length > 0)
-  );
-  const [newPhotoInputs, setNewPhotoInputs] = useState({});
-
-  const updateField = (field, value) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-  };
-
-  useEffect(() => {
-    if (!manualTagOverride) {
-      const autoDetected = detectSmartTagsFromIngredients(formData.ingredients);
-      setFormData((prev) => ({ ...prev, filterTags: autoDetected }));
-    }
-  }, [formData.ingredients, manualTagOverride]);
-
-  const toggleFormFilterTag = (tagId) => {
-    setManualTagOverride(true);
-    setFormData((prev) => {
-      const current = prev.filterTags || [];
-      const exists = current.includes(tagId);
-      return {
-        ...prev,
-        filterTags: exists ? current.filter((t) => t !== tagId) : [...current, tagId]
-      };
-    });
-  };
-
-  const handleAutoDetectClick = () => {
-    setManualTagOverride(false);
-    const autoDetected = detectSmartTagsFromIngredients(formData.ingredients);
-    setFormData((prev) => ({ ...prev, filterTags: autoDetected }));
-  };
-
-  const handleFileUpload = (file, callback) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const maxWidth = 900;
-        const scale = Math.min(1, maxWidth / img.width);
-        canvas.width = img.width * scale;
-        canvas.height = img.height * scale;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        callback(canvas.toDataURL('image/jpeg', 0.78));
-      };
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const addIngredient = (section = 'main') => {
-    setFormData((prev) => ({
-      ...prev,
-      ingredients: {
-        ...prev.ingredients,
-        [section]: [
-          ...(prev.ingredients[section] || []),
-          { id: `ing-${section}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, amount: 100, unit: 'g', name: '' }
-        ]
-      }
-    }));
-  };
-
-  const updateIngredient = (section, id, key, val) => {
-    setFormData((prev) => ({
-      ...prev,
-      ingredients: {
-        ...prev.ingredients,
-        [section]: (prev.ingredients[section] || []).map((i) =>
-          i.id === id ? { ...i, [key]: val } : i
-        )
-      }
-    }));
-  };
-
-  const removeIngredient = (section, id) => {
-    setFormData((prev) => ({
-      ...prev,
-      ingredients: {
-        ...prev.ingredients,
-        [section]: (prev.ingredients[section] || []).filter((i) => i.id !== id)
-      }
-    }));
-  };
-
-  const addStep = (section = 'main') => {
-    setFormData((prev) => ({
-      ...prev,
-      steps: {
-        ...prev.steps,
-        [section]: [
-          ...(prev.steps[section] || []),
-          { id: `step-${section}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: '', photos: [] }
-        ]
-      }
-    }));
-  };
-
-  const updateStepText = (section, id, text) => {
-    setFormData((prev) => ({
-      ...prev,
-      steps: {
-        ...prev.steps,
-        [section]: (prev.steps[section] || []).map((s) => (s.id === id ? { ...s, text } : s))
-      }
-    }));
-  };
-
-  const addPhotoToStep = (section, stepId, url) => {
-    if (!url || !url.trim()) return;
-    setFormData((prev) => ({
-      ...prev,
-      steps: {
-        ...prev.steps,
-        [section]: (prev.steps[section] || []).map((s) =>
-          s.id === stepId ? { ...s, photos: [...(s.photos || []), url.trim()] } : s
-        )
-      }
-    }));
-    setNewPhotoInputs((prev) => ({ ...prev, [stepId]: '' }));
-  };
-
-  const removePhotoFromStep = (section, stepId, photoIdx) => {
-    setFormData((prev) => ({
-      ...prev,
-      steps: {
-        ...prev.steps,
-        [section]: (prev.steps[section] || []).map((s) =>
-          s.id === stepId
-            ? { ...s, photos: s.photos.filter((_, idx) => idx !== photoIdx) }
-            : s
-        )
-      }
-    }));
-  };
-
-  const removeStep = (section, id) => {
-    setFormData((prev) => ({
-      ...prev,
-      steps: {
-        ...prev.steps,
-        [section]: (prev.steps[section] || []).filter((s) => s.id !== id)
-      }
-    }));
-  };
-
-  const renderIngredientEditorBlock = (section, title, accentClass, allowEmpty = false) => {
-    const list = formData.ingredients[section] || [];
-    return (
-      <div className="space-y-2.5 bg-stone-50/80 p-4 rounded-2xl border border-stone-200/80">
-        <div className="flex items-center justify-between">
-          <span className={`text-xs font-extrabold uppercase tracking-wider ${accentClass}`}>
-            {title}
-          </span>
-          <button
-            type="button"
-            onClick={() => addIngredient(section)}
-            className="text-xs font-bold bg-stone-900 text-white px-3 py-1.5 rounded-lg hover:bg-stone-800 inline-flex items-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" /> Pridať surovinu
-          </button>
-        </div>
-
-        {list.length === 0 && allowEmpty ? (
-          <p className="text-xs text-stone-400 italic py-1">
-            Žiadne suroviny pre prílohu (ak recept nemá prílohu, nechaj prázdne).
-          </p>
-        ) : (
-          <div className="space-y-2">
-            {list.map((ing) => (
-              <div key={ing.id} className="flex items-center gap-2">
-                <input
-                  type="number"
-                  step="any"
-                  value={ing.amount}
-                  onChange={(e) => updateIngredient(section, ing.id, 'amount', Number(e.target.value))}
-                  placeholder="Množstvo"
-                  className="w-20 sm:w-24 px-3 py-2 bg-white border border-stone-200 rounded-xl text-sm"
-                />
-                <select
-                  value={ing.unit}
-                  onChange={(e) => updateIngredient(section, ing.id, 'unit', e.target.value)}
-                  className="w-20 sm:w-24 px-2 py-2 bg-white border border-stone-200 rounded-xl text-sm"
-                >
-                  {UNITS.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  value={ing.name}
-                  onChange={(e) => updateIngredient(section, ing.id, 'name', e.target.value)}
-                  placeholder={
-                    section === 'side'
-                      ? 'Názov suroviny prílohy (napr. zemiaky, ryža...)'
-                      : 'Názov suroviny (napr. kuracie prsia, múka...)'
-                  }
-                  className="flex-1 px-3 py-2 bg-white border border-stone-200 rounded-xl text-sm"
-                />
-                {(allowEmpty || list.length > 1) && (
-                  <button
-                    type="button"
-                    onClick={() => removeIngredient(section, ing.id)}
-                    className="p-2 text-stone-400 hover:text-rose-600"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const renderStepsEditorBlock = (section, title, badgeClass, allowEmpty = false) => {
-    const list = formData.steps[section] || [];
-    return (
-      <div className="space-y-3 bg-stone-50/70 p-4 rounded-2xl border border-stone-200/80">
-        <div className="flex items-center justify-between">
-          <span className={`text-xs font-extrabold uppercase tracking-wider ${badgeClass}`}>
-            {title}
-          </span>
-          <button
-            type="button"
-            onClick={() => addStep(section)}
-            className="text-xs font-bold bg-amber-600 text-white px-3 py-1.5 rounded-lg hover:bg-amber-700 inline-flex items-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" /> Pridať krok
-          </button>
-        </div>
-
-        {list.length === 0 && allowEmpty ? (
-          <p className="text-xs text-stone-400 italic py-1">
-            Žiadne kroky postupu pre prílohu.
-          </p>
-        ) : (
-          <div className="space-y-4">
-            {list.map((step, idx) => (
-              <div
-                key={step.id}
-                className="bg-white p-4 rounded-2xl border border-stone-200 space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold uppercase tracking-wider text-amber-700">
-                    Krok {idx + 1}
-                  </span>
-                  {(allowEmpty || list.length > 1) && (
-                    <button
-                      type="button"
-                      onClick={() => removeStep(section, step.id)}
-                      className="text-xs text-rose-600 hover:underline flex items-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> Odstrániť krok
-                    </button>
-                  )}
-                </div>
-
-                <textarea
-                  rows={2}
-                  value={step.text}
-                  onChange={(e) => updateStepText(section, step.id, e.target.value)}
-                  placeholder="Popíš, čo treba v tomto kroku urobiť..."
-                  className="w-full px-3.5 py-2 bg-stone-50 border border-stone-200 rounded-xl text-sm focus:outline-none focus:border-amber-500"
-                />
-
-                {step.photos && step.photos.length > 0 && (
-                  <div className="flex flex-wrap gap-2.5">
-                    {step.photos.map((photo, pIdx) => (
-                      <div
-                        key={pIdx}
-                        className="relative group w-24 h-20 rounded-xl overflow-hidden border border-stone-300"
-                      >
-                        <img src={photo} alt="" className="w-full h-full object-cover" />
-                        <button
-                          type="button"
-                          onClick={() => removePhotoFromStep(section, step.id, pIdx)}
-                          className="absolute top-1 right-1 bg-rose-600 text-white p-1 rounded-md opacity-90 hover:opacity-100"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <label className="cursor-pointer bg-stone-50 hover:bg-stone-100 border border-stone-300 px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5">
-                    <Camera className="w-3.5 h-3.5 text-amber-600" />
-                    + Nahrať fotku ku kroku
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) =>
-                        handleFileUpload(e.target.files?.[0], (url) =>
-                          addPhotoToStep(section, step.id, url)
-                        )
-                      }
-                    />
-                  </label>
-
-                  <div className="flex-1 flex items-center gap-1.5 min-w-[200px]">
-                    <input
-                      type="text"
-                      value={newPhotoInputs[step.id] || ''}
-                      onChange={(e) =>
-                        setNewPhotoInputs((prev) => ({ ...prev, [step.id]: e.target.value }))
-                      }
-                      placeholder="Alebo vlož URL obrázka..."
-                      className="flex-1 px-2.5 py-1.5 bg-stone-50 border border-stone-200 rounded-lg text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => addPhotoToStep(section, step.id, newPhotoInputs[step.id])}
-                      className="bg-stone-200 hover:bg-stone-300 text-stone-800 px-2.5 py-1.5 rounded-lg text-xs font-semibold"
-                    >
-                      Pridať URL
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-stone-900/70 backdrop-blur-xs overflow-y-auto p-3 sm:p-6 flex justify-center items-start">
-      <div className="bg-white w-full max-w-4xl rounded-3xl overflow-hidden shadow-2xl border border-stone-200 my-4">
-        <div className="px-6 py-4 bg-stone-900 text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <ChefHat className="w-5 h-5 text-amber-400" />
-            <h2 className="text-lg font-bold">
-              {formData.id ? 'Upraviť recept' : 'Pridať nový recept'}
-            </h2>
-          </div>
-          <button onClick={onClose} className="text-stone-400 hover:text-white p-1">
-            <X className="w-6 h-6" />
-          </button>
-        </div>
-
-        <div className="p-6 sm:p-8 space-y-8 max-h-[82vh] overflow-y-auto">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div className="md:col-span-2">
-              <label className="block text-xs font-bold uppercase text-stone-500 mb-1.5">
-                Názov receptu *
-              </label>
-              <input
-                type="text"
-                value={formData.title}
-                onChange={(e) => updateField('title', e.target.value)}
-                placeholder="Napr. Domáca sviečková na smotane"
-                className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-medium focus:outline-none focus:border-amber-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold uppercase text-stone-500 mb-1.5">
-                Kategória
-              </label>
-              <select
-                value={formData.category}
-                onChange={(e) => updateField('category', e.target.value)}
-                className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-medium focus:outline-none focus:border-amber-500"
-              >
-                {CATEGORIES.filter((c) => c !== 'Všetky').map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
+      {/* Hlavný obsah */}
+      <main className="relative z-10 mx-auto max-w-7xl px-4 py-6 sm:px-6">
+        {activeTab === 'tips' ? (
+          <section className={`space-y-6 rounded-3xl border p-6 sm:p-8 ${activeSeason.surfaceClass}`}>
+            <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-6 sm:flex-row sm:items-center">
               <div>
-                <label className="block text-xs font-bold uppercase text-stone-500 mb-1.5">
-                  Čas (min)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={formData.prepTime}
-                  onChange={(e) => updateField('prepTime', Number(e.target.value))}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-medium"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase text-stone-500 mb-1.5">
-                  Porcie
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={formData.servings}
-                  onChange={(e) => updateField('servings', Number(e.target.value))}
-                  className="w-full px-3 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-medium"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase text-stone-500 mb-1.5">
-                  Náročnosť
-                </label>
-                <select
-                  value={formData.difficulty}
-                  onChange={(e) => updateField('difficulty', e.target.value)}
-                  className="w-full px-2.5 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm font-medium"
-                >
-                  {DIFFICULTIES.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-bold uppercase text-stone-500 mb-1.5">
-                Krátky popis receptu
-              </label>
-              <textarea
-                rows={2}
-                value={formData.description}
-                onChange={(e) => updateField('description', e.target.value)}
-                placeholder="Pár viet, ktoré navnadia na varenie..."
-                className="w-full px-4 py-2.5 bg-stone-50 border border-stone-200 rounded-xl text-sm focus:outline-none focus:border-amber-500"
-              />
-            </div>
-
-            <div className="md:col-span-2 bg-stone-50 p-4 rounded-2xl border border-stone-200">
-              <label className="block text-xs font-bold uppercase text-stone-500 mb-2">
-                Hlavná fotografia receptu
-              </label>
-              <div className="flex flex-col sm:flex-row gap-4 items-start">
-                <img
-                  src={formData.coverImage}
-                  alt="Náhľad"
-                  className="w-full sm:w-36 h-24 object-cover rounded-xl border border-stone-200 bg-white shrink-0"
-                />
-                <div className="flex-1 w-full space-y-2">
-                  <div className="flex flex-wrap gap-2">
-                    <label className="cursor-pointer bg-white hover:bg-stone-100 border border-stone-300 px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5">
-                      <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
-                      Nahrať fotku z PC
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) =>
-                          handleFileUpload(e.target.files?.[0], (url) =>
-                            updateField('coverImage', url)
-                          )
-                        }
-                      />
-                    </label>
-                    <span className="text-xs text-stone-400 self-center">alebo vlož URL adresu:</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={formData.coverImage}
-                    onChange={(e) => updateField('coverImage', e.target.value)}
-                    placeholder="https://..."
-                    className="w-full px-3 py-1.5 bg-white border border-stone-200 rounded-lg text-xs"
-                  />
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Kulinársky sprievodca</span>
                 </div>
-              </div>
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="inline-flex items-center gap-2.5 cursor-pointer bg-amber-50 border border-amber-200 px-4 py-2.5 rounded-xl">
-                <input
-                  type="checkbox"
-                  checked={formData.isRecipeOfTheWeek}
-                  onChange={(e) => updateField('isRecipeOfTheWeek', e.target.checked)}
-                  className="w-4 h-4 accent-amber-600"
-                />
-                <span className="text-sm font-bold text-amber-900">
-                  Nastaviť tento recept ako „Recept týždňa“ na hlavnej stránke
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <div className="space-y-4 pt-4 border-t border-stone-200">
-            <h3 className="text-base font-extrabold text-stone-900">Zoznam ingrediencií</h3>
-            {renderIngredientEditorBlock('main', 'Hlavná zložka', 'text-amber-800', false)}
-            {renderIngredientEditorBlock('side', 'Príloha (voliteľné)', 'text-emerald-800', true)}
-          </div>
-
-          <div className="space-y-3 pt-4 border-t border-stone-200">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-extrabold text-stone-900 flex items-center gap-2">
-                  <span>Hlavné suroviny pre Smart Filter</span>
-                  <span className="text-[11px] font-semibold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">
-                    {manualTagOverride ? 'Manuálny výber' : 'Auto-detekcia zapnutá'}
-                  </span>
-                </h3>
-                <p className="text-xs text-stone-500">
-                  Rozpoznávajú sa automaticky zo surovín vyššie (hlavná zložka aj príloha), ale môžeš ich kedykoľvek upraviť kliknutím.
+                <h1 className="mt-2 text-2xl font-bold text-slate-900 sm:text-3xl">
+                  Tipy, triky a overené zásady z kuchyne
+                </h1>
+                <p className="mt-1 text-sm text-slate-600">
+                  Praktické rady, vďaka ktorým bude mäso šťavnaté, prílohy sypké a omáčky dokonale hladké.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={handleAutoDetectClick}
-                className="text-xs font-bold bg-stone-100 hover:bg-stone-200 text-stone-700 px-3 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition"
+                onClick={() => setActiveTab('recipes')}
+                className="inline-flex items-center gap-1.5 self-start rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800"
               >
-                <Wand2 className="w-3.5 h-3.5 text-amber-600" /> Rozpoznať zo surovín
+                <ArrowLeft className="h-4 w-4" />
+                <span>Späť na recepty</span>
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-stone-50 p-4 rounded-2xl border border-stone-200">
-              {SMART_FILTER_GROUPS.map((group) => (
-                <div key={group.id} className="space-y-1.5">
-                  <span className="block text-[11px] font-bold uppercase tracking-wider text-stone-400">
-                    {group.emoji} {group.title}
+            <div className="grid gap-6 md:grid-cols-3">
+              <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                <span className="inline-block rounded-lg bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                  Mäso & vyprážanie
+                </span>
+                <h2 className="mt-3 text-lg font-bold text-slate-900">
+                  Ako udržať rezne a soté krásne šťavnaté
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                  Mäso vyberte z chladničky aspoň 20 minút pred tepelnou úpravou a osušte ho papierovou utierkou. Pri trojobale strúhanku zľahka pritlačte, no nepritláčajte príliš silno, aby zostala vzdušná a chrumkavá.
+                </p>
+              </article>
+
+              <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                <span className="inline-block rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+                  Prílohy
+                </span>
+                <h2 className="mt-3 text-lg font-bold text-slate-900">
+                  Zlaté pravidlo pre ryžu a zemiakové pyré
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                  Na sypkú ryžu dodržte pomer tekutiny a po dovarení ju nechajte 10 minút dôjsť pod pokrievkou. Na pyré používajte varný typ C (múčnaté zemiaky) a pridávajte horúce mlieko spolu so zmäknutým maslom.
+                </p>
+              </article>
+
+              <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                <span className="inline-block rounded-lg bg-sky-100 px-2.5 py-1 text-xs font-semibold text-sky-800">
+                  Omáčky & vývary
+                </span>
+                <h2 className="mt-3 text-lg font-bold text-slate-900">
+                  Hladké zahustenie bez hrudiek
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                  Ak zahusťujete smotanou s múkou alebo škrobom, vždy ich najprv dôkladne rozmiešajte v troche studenej tekutiny či smotany a za stáleho miešania vlejte do jemne prebublávajúceho základu.
+                </p>
+              </article>
+            </div>
+          </section>
+        ) : selectedRecipe ? (
+          /* DETAIL RECEPTU */
+          <article className={`overflow-hidden rounded-3xl border ${activeSeason.surfaceClass}`}>
+            <div className="relative h-64 w-full bg-slate-200 sm:h-80 md:h-96">
+              {selectedRecipe.coverImage ? (
+                <img
+                  src={selectedRecipe.coverImage}
+                  alt={selectedRecipe.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-slate-400">
+                  <ImageIcon className="h-16 w-16" />
+                </div>
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/30 to-transparent" />
+
+              <div className="absolute left-4 top-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecipeId(null)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/95 px-3.5 py-2 text-sm font-semibold text-slate-900 shadow-md backdrop-blur-sm transition hover:bg-white"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span>Späť na prehľad</span>
+                </button>
+              </div>
+
+              {isAdmin && (
+                <div className="absolute right-4 top-4 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openEditRecipeEditor(selectedRecipe)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white/95 px-3.5 py-2 text-sm font-semibold text-slate-900 shadow-md transition hover:bg-white"
+                  >
+                    <Edit3 className="h-4 w-4 text-amber-600" />
+                    <span>Upraviť</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRecipe(selectedRecipe.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600/95 px-3.5 py-2 text-sm font-semibold text-white shadow-md transition hover:bg-red-700"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    <span>Zmazať</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="absolute bottom-0 left-0 right-0 p-5 text-white sm:p-8">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-amber-500 px-3 py-1 text-xs font-bold text-white shadow-sm">
+                    {selectedRecipe.category}
                   </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {group.items.map((item) => {
-                      const checked = (formData.filterTags || []).includes(item.id);
-                      return (
+                  {selectedRecipe.isRecipeOfTheWeek && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-3 py-1 text-xs font-bold text-white shadow-sm">
+                      <Flame className="h-3.5 w-3.5" />
+                      <span>Recept týždňa</span>
+                    </span>
+                  )}
+                  <span className="rounded-full bg-white/20 px-3 py-1 text-xs font-medium backdrop-blur-sm">
+                    Náročnosť: {selectedRecipe.difficulty}
+                  </span>
+                </div>
+
+                <h1 className="mt-3 text-2xl font-extrabold tracking-tight sm:text-4xl">
+                  {selectedRecipe.title}
+                </h1>
+                {selectedRecipe.description && (
+                  <p className="mt-2 max-w-3xl text-sm text-slate-200 sm:text-base">
+                    {selectedRecipe.description}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="p-5 sm:p-8">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-6">
+                <div className="flex flex-wrap items-center gap-6 text-sm text-slate-700">
+                  <div className="flex items-center gap-2">
+                    <Clock className="h-5 w-5 text-amber-600" />
+                    <div>
+                      <span className="block text-xs text-slate-400">Čas prípravy</span>
+                      <span className="font-semibold">{selectedRecipe.prepTime} min</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Users className="h-5 w-5 text-amber-600" />
+                    <div>
+                      <span className="block text-xs text-slate-400">Počet porcií</span>
+                      <div className="flex items-center gap-2">
                         <button
-                          key={item.id}
                           type="button"
-                          onClick={() => toggleFormFilterTag(item.id)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
-                            checked
-                              ? 'bg-amber-600 border-amber-600 text-white'
-                              : 'bg-white border-stone-200 text-stone-600 hover:border-amber-400'
-                          }`}
+                          onClick={() => setDetailServings((s) => Math.max(1, s - 1))}
+                          className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50"
                         >
-                          {checked && <Check className="w-3 h-3" />}
-                          <span>{item.label}</span>
+                          -
                         </button>
-                      );
-                    })}
+                        <span className="font-semibold">{detailServings} porcie</span>
+                        <button
+                          type="button"
+                          onClick={() => setDetailServings((s) => s + 1)}
+                          className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white font-bold text-slate-700 hover:bg-slate-50"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          </div>
 
-          <div className="space-y-4 pt-4 border-t border-stone-200">
-            <div>
-              <h3 className="text-base font-extrabold text-stone-900">
-                Postup prípravy (s fotografiami ku krokom)
-              </h3>
-              <p className="text-xs text-stone-500">
-                Rozdeľ postup na hlavnú zložku a prílohu; ku každému kroku môžeš pridať jednu alebo viacero fotografií.
-              </p>
-            </div>
+                <button
+                  type="button"
+                  onClick={(e) => handleToggleLike(e, selectedRecipe.id)}
+                  className={`inline-flex items-center gap-2 rounded-2xl border px-4 py-2.5 text-sm font-semibold transition ${
+                    likedIds.includes(selectedRecipe.id)
+                      ? 'border-rose-200 bg-rose-50 text-rose-600'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Heart
+                    className={`h-5 w-5 ${
+                      likedIds.includes(selectedRecipe.id) ? 'fill-rose-500 text-rose-500' : ''
+                    }`}
+                  />
+                  <span>Páči sa mi ({selectedRecipe.likes || 0})</span>
+                </button>
+              </div>
 
-            {renderStepsEditorBlock(
-              'main',
-              'Postup – Hlavná zložka',
-              'text-amber-800',
-              false
+              {(() => {
+                const mainIngs = Array.isArray(selectedRecipe.ingredients)
+                  ? selectedRecipe.ingredients
+                  : selectedRecipe.ingredients?.main || [];
+                const sideIngs = Array.isArray(selectedRecipe.ingredients)
+                  ? []
+                  : selectedRecipe.ingredients?.side || [];
+                const mainSteps = Array.isArray(selectedRecipe.steps)
+                  ? selectedRecipe.steps
+                  : selectedRecipe.steps?.main || [];
+                const sideSteps = Array.isArray(selectedRecipe.steps)
+                  ? []
+                  : selectedRecipe.steps?.side || [];
+
+                const hasSideSection = sideIngs.length > 0 || sideSteps.length > 0;
+                const currentIngs =
+                  activeRecipeTab === 'side' && hasSideSection ? sideIngs : mainIngs;
+                const currentSteps =
+                  activeRecipeTab === 'side' && hasSideSection ? sideSteps : mainSteps;
+
+                return (
+                  <div className="mt-6">
+                    {hasSideSection && (
+                      <div className="mb-6 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActiveRecipeTab('main')}
+                          className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                            activeRecipeTab === 'main'
+                              ? 'bg-amber-500 text-white shadow-sm'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          Hlavné jedlo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveRecipeTab('side')}
+                          className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                            activeRecipeTab === 'side'
+                              ? 'bg-amber-500 text-white shadow-sm'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          Príloha / Doplnok
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="grid gap-8 lg:grid-cols-12">
+                      <div className="lg:col-span-5">
+                        <div className="rounded-2xl border border-amber-200/70 bg-amber-50/75 p-5">
+                          <h2 className="flex items-center justify-between text-lg font-bold text-slate-900">
+                            <span>Ingrediencie</span>
+                            <span className="text-xs font-medium text-amber-800">
+                              Pre {detailServings} osôb
+                            </span>
+                          </h2>
+                          <p className="mt-1 text-xs text-slate-500">
+                            Kliknutím si suroviny môžete odškrtávať počas varenia.
+                          </p>
+
+                          <ul className="mt-4 space-y-2.5">
+                            {currentIngs.map((ing, idx) => {
+                              const checkKey = `${selectedRecipe.id}-${activeRecipeTab}-${ing.id || idx}`;
+                              const isChecked = Boolean(checkedIngredients[checkKey]);
+                              const scaledAmt = formatScaledAmount(
+                                ing.amount,
+                                selectedRecipe.servings || 4,
+                                detailServings
+                              );
+
+                              return (
+                                <li key={ing.id || idx}>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleCheckedIngredient(checkKey)}
+                                    className={`flex w-full items-start gap-3 rounded-xl border p-2.5 text-left text-sm transition ${
+                                      isChecked
+                                        ? 'border-emerald-200 bg-emerald-50/70 text-slate-400 line-through'
+                                        : 'border-white bg-white text-slate-800 shadow-2xs hover:border-amber-200'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                                        isChecked
+                                          ? 'border-emerald-500 bg-emerald-500 text-white'
+                                          : 'border-slate-300 bg-white'
+                                      }`}
+                                    >
+                                      {isChecked && <Check className="h-3.5 w-3.5" />}
+                                    </span>
+                                    <span>
+                                      {scaledAmt ? (
+                                        <strong className="font-semibold text-slate-900">
+                                          {scaledAmt} {ing.unit || ''}{' '}
+                                        </strong>
+                                      ) : null}
+                                      <span>{ing.name}</span>
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-7">
+                        <h2 className="text-xl font-bold text-slate-900">
+                          Postup prípravy
+                        </h2>
+                        <ol className="mt-4 space-y-5">
+                          {currentSteps.map((step, index) => (
+                            <li
+                              key={step.id || index}
+                              className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xs"
+                            >
+                              <div className="flex items-start gap-3.5">
+                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500 text-sm font-bold text-white">
+                                  {index + 1}
+                                </span>
+                                <div className="flex-1 space-y-3">
+                                  <p className="text-sm leading-relaxed text-slate-700 sm:text-base">
+                                    {step.text}
+                                  </p>
+                                  {Array.isArray(step.photos) && step.photos.length > 0 && (
+                                    <div className="grid gap-3 sm:grid-cols-2">
+                                      {step.photos.map((photoUrl, pIdx) => (
+                                        <img
+                                          key={pIdx}
+                                          src={photoUrl}
+                                          alt={`Krok ${index + 1} - foto ${pIdx + 1}`}
+                                          className="h-44 w-full rounded-xl object-cover shadow-2xs"
+                                        />
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          </article>
+        ) : (
+          /* HLAVNÝ PREHĽAD RECEPTU */
+          <div className="space-y-6">
+            {recipeOfTheWeek && (
+              <section
+                onClick={() => openRecipeDetail(recipeOfTheWeek)}
+                className={`group cursor-pointer overflow-hidden rounded-3xl border transition hover:shadow-xl ${activeSeason.surfaceClass}`}
+              >
+                <div className="grid md:grid-cols-12">
+                  <div className="relative h-56 md:col-span-5 md:h-auto">
+                    {recipeOfTheWeek.coverImage ? (
+                      <img
+                        src={recipeOfTheWeek.coverImage}
+                        alt={recipeOfTheWeek.title}
+                        className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-amber-100 text-amber-500">
+                        <ChefHat className="h-14 w-14" />
+                      </div>
+                    )}
+                    <div className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-xs font-bold text-white shadow-sm">
+                      <Flame className="h-3.5 w-3.5" />
+                      <span>Recept týždňa</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col justify-between p-5 sm:p-7 md:col-span-7">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
+                        <span className="rounded-full bg-amber-100 px-2.5 py-1 text-amber-800">
+                          {recipeOfTheWeek.category}
+                        </span>
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-600">
+                          {recipeOfTheWeek.difficulty}
+                        </span>
+                      </div>
+
+                      <h2 className="mt-3 text-xl font-extrabold text-slate-900 transition group-hover:text-amber-600 sm:text-2xl">
+                        {recipeOfTheWeek.title}
+                      </h2>
+                      <p className="mt-2 line-clamp-2 text-sm text-slate-600">
+                        {recipeOfTheWeek.description}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4">
+                      <div className="flex items-center gap-4 text-xs font-medium text-slate-600 sm:text-sm">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-4 w-4 text-amber-600" />
+                          {recipeOfTheWeek.prepTime} min
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Users className="h-4 w-4 text-amber-600" />
+                          {recipeOfTheWeek.servings} porcie
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Heart className="h-4 w-4 text-rose-500" />
+                          {recipeOfTheWeek.likes || 0}
+                        </span>
+                      </div>
+
+                      <span className="inline-flex items-center gap-1 text-sm font-semibold text-amber-600 group-hover:translate-x-0.5 transition">
+                        <span>Otvoriť recept</span>
+                        <ChevronRight className="h-4 w-4" />
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </section>
             )}
 
-            {renderStepsEditorBlock(
-              'side',
-              'Postup – Príloha (voliteľné)',
-              'text-emerald-800',
-              true
+            {/* Vyhľadávanie, kategórie a radenie */}
+            <section className={`space-y-4 rounded-3xl border p-4 sm:p-6 ${activeSeason.surfaceClass}`}>
+              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Hľadať recept, surovinu (napr. kuracie, ryža, syr, cesnak)..."
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-9 text-sm text-slate-800 placeholder-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      aria-label="Vymazať hľadanie"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label htmlFor="sortSelect" className="text-xs font-medium text-slate-500">
+                    Zoradiť:
+                  </label>
+                  <select
+                    id="sortSelect"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 focus:border-amber-500 focus:outline-none"
+                  >
+                    <option value="newest">Najnovšie</option>
+                    <option value="likes">Najobľúbenejšie</option>
+                    <option value="prepTime">Najrýchlejšie</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {CATEGORIES.map((cat) => {
+                  const active = selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`rounded-xl px-3.5 py-1.5 text-sm font-medium transition ${
+                        active
+                          ? 'bg-amber-500 text-white shadow-xs'
+                          : 'bg-white text-slate-700 border border-slate-200/80 hover:bg-slate-50'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Smart Filter podľa hlavných surovín */}
+              <div className="rounded-2xl border border-amber-200/80 bg-amber-50/75 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsSmartFilterOpen((o) => !o)}
+                    className="flex items-center gap-2 text-left text-sm font-bold text-slate-900"
+                  >
+                    <Filter className="h-4 w-4 text-amber-600" />
+                    <span>Smart Filter podľa hlavných surovín</span>
+                    {selectedSmartTags.length > 0 && (
+                      <span className="rounded-full bg-amber-500 px-2 py-0.5 text-xs font-bold text-white">
+                        {selectedSmartTags.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {selectedSmartTags.length > 1 && (
+                      <div className="flex items-center rounded-lg border border-amber-200 bg-white p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setSmartMatchMode('any')}
+                          className={`rounded-md px-2 py-1 font-medium ${
+                            smartMatchMode === 'any'
+                              ? 'bg-amber-500 text-white'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          Aspoň jedna
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSmartMatchMode('all')}
+                          className={`rounded-md px-2 py-1 font-medium ${
+                            smartMatchMode === 'all'
+                              ? 'bg-amber-500 text-white'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          Všetky zvolené
+                        </button>
+                      </div>
+                    )}
+
+                    {selectedSmartTags.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSmartTags([])}
+                        className="font-semibold text-amber-700 hover:underline"
+                      >
+                        Zrušiť výber
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isSmartFilterOpen && (
+                  <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    {SMART_FILTER_GROUPS.map((group) => (
+                      <div key={group.id} className="space-y-2">
+                        <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                          {group.emoji} {group.title}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {group.items.map((item) => {
+                            const isSelected = selectedSmartTags.includes(item.id);
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => toggleSmartTag(item.id)}
+                                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                                  isSelected
+                                    ? 'bg-amber-600 text-white shadow-2xs'
+                                    : 'border border-amber-200/80 bg-white text-slate-700 hover:border-amber-400'
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Zoznam receptov */}
+            <section>
+              <div className={`mb-4 flex items-center justify-between rounded-2xl border px-4 py-2.5 ${activeSeason.surfaceClass}`}>
+                <h2 className="text-base font-bold text-slate-900">
+                  {selectedCategory === 'Všetky' ? 'Všetky recepty' : selectedCategory}
+                </h2>
+                <span className="text-xs font-medium text-slate-600">
+                  Nájdených: <strong>{filteredRecipes.length}</strong>
+                </span>
+              </div>
+
+              {isLoadingRecipes ? (
+                <div className={`rounded-3xl border p-12 text-center ${activeSeason.surfaceClass}`}>
+                  <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-amber-500 border-t-transparent" />
+                  <p className="mt-3 text-sm font-medium text-slate-600">
+                    Načítavam recepty...
+                  </p>
+                </div>
+              ) : filteredRecipes.length === 0 ? (
+                <div className={`rounded-3xl border p-12 text-center ${activeSeason.surfaceClass}`}>
+                  <ChefHat className="mx-auto h-12 w-12 text-slate-300" />
+                  <h3 className="mt-3 text-lg font-bold text-slate-800">
+                    Žiadne recepty nezodpovedajú filtrom
+                  </h3>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Skúste zrušiť niektorý filter surovín alebo zmeniť hľadaný výraz.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory('Všetky');
+                      setSearchQuery('');
+                      setSelectedSmartTags([]);
+                    }}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    <span>Resetovať všetky filtre</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredRecipes.map((recipe) => {
+                    const isLiked = likedIds.includes(recipe.id);
+                    return (
+                      <div
+                        key={recipe.id}
+                        onClick={() => openRecipeDetail(recipe)}
+                        className={`group flex cursor-pointer flex-col overflow-hidden rounded-3xl border transition hover:-translate-y-0.5 hover:shadow-xl ${activeSeason.surfaceClass}`}
+                      >
+                        <div className="relative h-48 w-full overflow-hidden bg-slate-200">
+                          {recipe.coverImage ? (
+                            <img
+                              src={recipe.coverImage}
+                              alt={recipe.title}
+                              className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-slate-400">
+                              <ImageIcon className="h-10 w-10" />
+                            </div>
+                          )}
+
+                          <div className="absolute left-3 top-3 flex items-center gap-1.5">
+                            <span className="rounded-full bg-white/95 px-2.5 py-1 text-xs font-bold text-slate-800 shadow-2xs backdrop-blur-xs">
+                              {recipe.category}
+                            </span>
+                            {recipe.isRecipeOfTheWeek && (
+                              <span className="rounded-full bg-rose-600 px-2.5 py-1 text-xs font-bold text-white shadow-2xs">
+                                Týždňa
+                              </span>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleLike(e, recipe.id)}
+                            aria-label="Označiť ako obľúbené"
+                            className={`absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full shadow-md backdrop-blur-xs transition ${
+                              isLiked
+                                ? 'bg-rose-500 text-white'
+                                : 'bg-white/95 text-slate-600 hover:text-rose-500'
+                            }`}
+                          >
+                            <Heart className={`h-4 w-4 ${isLiked ? 'fill-current' : ''}`} />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-1 flex-col justify-between p-5">
+                          <div>
+                            <div className="flex items-center justify-between text-xs text-slate-500">
+                              <span>{recipe.difficulty}</span>
+                              <span>{recipe.likes || 0} páči sa</span>
+                            </div>
+
+                            <h3 className="mt-1.5 line-clamp-2 text-lg font-bold text-slate-900 transition group-hover:text-amber-600">
+                              {recipe.title}
+                            </h3>
+
+                            {recipe.description && (
+                              <p className="mt-1.5 line-clamp-2 text-sm text-slate-600">
+                                {recipe.description}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs font-medium text-slate-600">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="h-3.5 w-3.5 text-amber-600" />
+                              {recipe.prepTime} min
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Users className="h-3.5 w-3.5 text-amber-600" />
+                              {recipe.servings} porcie
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-amber-600">
+                              <span>Recept</span>
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      {/* Pätička */}
+      <footer className="relative z-10 mt-12 border-t border-slate-200/80 bg-white/90 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 py-5 text-xs text-slate-600 sm:flex-row sm:px-6">
+          <div>
+            <strong>Moja Kuchárka</strong> • Automatická téma:{' '}
+            <span className="font-semibold text-slate-800">
+              {activeSeason.badgeEmoji} {activeSeason.label}
+            </span>
+          </div>
+          <div className="text-right">
+            {dbStatus === 'connected' && (
+              <span className="font-medium text-emerald-700">
+                Pripojené na reálnu databázu (Supabase)
+              </span>
+            )}
+            {dbStatus === 'local' && (
+              <span className="text-slate-500">Lokálny režim (localStorage)</span>
+            )}
+            {dbStatus === 'error' && (
+              <span className="font-medium text-rose-600">
+                Chyba pripojenia na Supabase (záloha localStorage)
+                {dbErrorMsg ? ` — Chyba Supabase: ${dbErrorMsg}` : ''}
+              </span>
             )}
           </div>
         </div>
+      </footer>
 
-        <div className="px-6 py-4 bg-stone-50 border-t border-stone-200 flex items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2.5 rounded-xl text-sm font-semibold text-stone-600 hover:bg-stone-200/70 transition"
-          >
-            Zrušiť
-          </button>
-          <button
-            type="button"
-            onClick={() => onSave(formData)}
-            className="px-6 py-2.5 rounded-xl text-sm font-bold bg-amber-600 hover:bg-amber-700 text-white shadow-sm transition"
-          >
-            Uložiť recept
-          </button>
+      {/* Modálne okno prihlásenia do Admin režimu */}
+      {showAdminLogin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                  <Lock className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Admin prihlásenie</h2>
+                  <p className="text-xs text-slate-500">Správa receptov a databázy</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdminLogin(false);
+                  setAdminLoginError('');
+                  setAdminPasswordInput('');
+                }}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAdminAuthSubmit} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Admin heslo
+                </label>
+                <input
+                  type="password"
+                  value={adminPasswordInput}
+                  onChange={(e) => setAdminPasswordInput(e.target.value)}
+                  placeholder="Zadajte heslo..."
+                  autoFocus
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                />
+                {adminLoginError && (
+                  <p className="mt-1.5 text-xs font-medium text-rose-600">{adminLoginError}</p>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAdminLogin(false);
+                    setAdminLoginError('');
+                    setAdminPasswordInput('');
+                  }}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Zrušiť
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600"
+                >
+                  Prihlásiť sa
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* Editor receptu (Pridanie / Úprava) */}
+      {editorOpen && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 backdrop-blur-xs sm:p-6">
+          <div className="mx-auto my-4 max-w-4xl rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-8">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900 sm:text-2xl">
+                  {editingRecipeId ? 'Upraviť recept' : 'Pridať nový recept'}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Vyplňte základné údaje, suroviny a postup prípravy
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditorOpen(false)}
+                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRecipe} className="mt-6 space-y-6">
+              {formError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">
+                  {formError}
+                </div>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Názov receptu *
+                  </label>
+                  <input
+                    type="text"
+                    value={formTitle}
+                    onChange={(e) => setFormTitle(e.target.value)}
+                    placeholder="napr. Domáce bryndzové halušky so slaninkou"
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Kategória</label>
+                  <select
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  >
+                    {CATEGORIES.filter((c) => c !== 'Všetky').map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Náročnosť</label>
+                  <select
+                    value={formDifficulty}
+                    onChange={(e) => setFormDifficulty(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  >
+                    {DIFFICULTIES.map((diff) => (
+                      <option key={diff} value={diff}>
+                        {diff}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Čas prípravy (min)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={formPrepTime}
+                    onChange={(e) => setFormPrepTime(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Počet porcií
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={formServings}
+                    onChange={(e) => setFormServings(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Krátky popis
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={formDescription}
+                    onChange={(e) => setFormDescription(e.target.value)}
+                    placeholder="Stručný popis jedla..."
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    URL hlavného obrázka
+                  </label>
+                  <input
+                    type="text"
+                    value={formCoverImage}
+                    onChange={(e) => setFormCoverImage(e.target.value)}
+                    placeholder="https://..."
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  />
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-slate-500">Rýchle ukážky:</span>
+                    {SAMPLE_IMAGES.map((url, idx) => (
+                      <button
+                        key={url}
+                        type="button"
+                        onClick={() => setFormCoverImage(url)}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        Foto #{idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={formIsWeekly}
+                      onChange={(e) => setFormIsWeekly(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>Označiť ako Recept týždňa</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Smart Filter štítky */}
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                    Štítky pre Smart Filter
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAutoDetectFormTags}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-amber-800 shadow-2xs hover:bg-amber-100"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    <span>Rozpoznať zo surovín</span>
+                  </button>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {ALL_SMART_TAGS.map((tag) => {
+                    const active = formFilterTags.includes(tag.id);
+                    return (
+                      <button
+                        key={tag.id}
+                        type="button"
+                        onClick={() => toggleFormFilterTag(tag.id)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                          active
+                            ? 'bg-amber-600 text-white'
+                            : 'border border-amber-200 bg-white text-slate-700 hover:border-amber-400'
+                        }`}
+                      >
+                        {tag.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Ingrediencie - hlavné */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Ingrediencie – Hlavné jedlo
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => addIngredientRow('main')}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Pridať surovinu</span>
+                  </button>
+                </div>
+
+                {formMainIngredients.map((ing) => (
+                  <div key={ing.id} className="grid grid-cols-12 gap-2">
+                    <input
+                      type="number"
+                      step="any"
+                      value={ing.amount}
+                      onChange={(e) =>
+                        updateIngredientRow('main', ing.id, 'amount', e.target.value)
+                      }
+                      placeholder="Množ."
+                      className="col-span-3 rounded-xl border border-slate-200 px-2.5 py-1.5 text-sm sm:col-span-2"
+                    />
+                    <select
+                      value={ing.unit}
+                      onChange={(e) =>
+                        updateIngredientRow('main', ing.id, 'unit', e.target.value)
+                      }
+                      className="col-span-3 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-sm sm:col-span-2"
+                    >
+                      {UNITS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={ing.name}
+                      onChange={(e) =>
+                        updateIngredientRow('main', ing.id, 'name', e.target.value)
+                      }
+                      placeholder="Názov suroviny"
+                      className="col-span-5 rounded-xl border border-slate-200 px-3 py-1.5 text-sm sm:col-span-7"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeIngredientRow('main', ing.id)}
+                      className="col-span-1 flex items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      aria-label="Odstrániť surovinu"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Ingrediencie - príloha */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Ingrediencie – Príloha / Doplnok (voliteľné)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => addIngredientRow('side')}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Pridať prílohu</span>
+                  </button>
+                </div>
+
+                {formSideIngredients.map((ing) => (
+                  <div key={ing.id} className="grid grid-cols-12 gap-2">
+                    <input
+                      type="number"
+                      step="any"
+                      value={ing.amount}
+                      onChange={(e) =>
+                        updateIngredientRow('side', ing.id, 'amount', e.target.value)
+                      }
+                      placeholder="Množ."
+                      className="col-span-3 rounded-xl border border-slate-200 px-2.5 py-1.5 text-sm sm:col-span-2"
+                    />
+                    <select
+                      value={ing.unit}
+                      onChange={(e) =>
+                        updateIngredientRow('side', ing.id, 'unit', e.target.value)
+                      }
+                      className="col-span-3 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-sm sm:col-span-2"
+                    >
+                      {UNITS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={ing.name}
+                      onChange={(e) =>
+                        updateIngredientRow('side', ing.id, 'name', e.target.value)
+                      }
+                      placeholder="Názov suroviny prílohy"
+                      className="col-span-5 rounded-xl border border-slate-200 px-3 py-1.5 text-sm sm:col-span-7"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeIngredientRow('side', ing.id)}
+                      className="col-span-1 flex items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      aria-label="Odstrániť prílohu"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Postup prípravy - hlavné */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Postup prípravy – Hlavné jedlo
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => addStepRow('main')}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Pridať krok</span>
+                  </button>
+                </div>
+
+                {formMainSteps.map((step, idx) => (
+                  <div key={step.id} className="space-y-2 rounded-xl bg-slate-50 p-3">
+                    <div className="flex items-start gap-2">
+                      <span className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500 text-xs font-bold text-white">
+                        {idx + 1}
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={step.text}
+                        onChange={(e) => updateStepText('main', step.id, e.target.value)}
+                        placeholder={`Popis ${idx + 1}. kroku...`}
+                        className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                      />
+                      {formMainSteps.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeStepRow('main', step.id)}
+                          className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pl-8">
+                      <button
+                        type="button"
+                        onClick={() => addStepPhoto('main', step.id, SAMPLE_IMAGES[idx % SAMPLE_IMAGES.length])}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>Pridať ukážkové foto</span>
+                      </button>
+                      {(step.photos || []).map((pUrl, pIdx) => (
+                        <span
+                          key={pIdx}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900"
+                        >
+                          Foto {pIdx + 1}
+                          <button
+                            type="button"
+                            onClick={() => removeStepPhoto('main', step.id, pIdx)}
+                            className="text-amber-700 hover:text-rose-600"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Postup prípravy - príloha */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Postup prípravy – Príloha / Doplnok (voliteľné)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => addStepRow('side')}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Pridať krok prílohy</span>
+                  </button>
+                </div>
+
+                {formSideSteps.map((step, idx) => (
+                  <div key={step.id} className="flex items-start gap-2 rounded-xl bg-slate-50 p-3">
+                    <span className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-600 text-xs font-bold text-white">
+                      {idx + 1}
+                    </span>
+                    <textarea
+                      rows={2}
+                      value={step.text}
+                      onChange={(e) => updateStepText('side', step.id, e.target.value)}
+                      placeholder={`Postup prílohy ${idx + 1}...`}
+                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeStepRow('side', step.id)}
+                      className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex justify-end gap-3 border-t border-slate-100 pt-5">
+                <button
+                  type="button"
+                  onClick={() => setEditorOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Zrušiť
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+                >
+                  {editingRecipeId ? 'Uložiť zmeny' : 'Uložiť recept'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
