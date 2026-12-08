@@ -24,9 +24,11 @@ import {
   Utensils,
   RotateCcw,
   Download,
-  Wand2
+  Wand2,
+  Upload
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from './lib/supabaseClient';
+import { uploadRecipeImages } from './lib/recipeImageUploads';
 
 // --- SMART FILTER HLAVNÝCH SUROVÍN (BEZ SOLI, KORENIA, BYLINIEK, OLEJA A CIBUĽA/CESNAK ZÁKLADOV) ---
 const SMART_FILTER_GROUPS = [
@@ -1250,6 +1252,96 @@ const IMAGE_BUCKET = 'recipe-images';
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
+function StepPhotoPreview({ file, url, label, onRemove }) {
+  const [fileUrl, setFileUrl] = useState('');
+  const [loadError, setLoadError] = useState(false);
+
+  useEffect(() => {
+    if (!file) return;
+    const objectUrl = URL.createObjectURL(file);
+    setFileUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+
+  return (
+    <div className="relative h-24 w-32 overflow-hidden rounded-lg bg-slate-200">
+      {loadError ? (
+        <span className="flex h-full items-center px-2 text-xs text-slate-600">Náhľad sa nepodarilo načítať.</span>
+      ) : (
+        <img src={file ? fileUrl || undefined : url} alt={label} onError={() => setLoadError(true)} className="h-full w-full object-cover" />
+      )}
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Odstrániť ${label}`}
+        className="absolute right-1 top-1 rounded-full bg-white p-1 text-slate-700 shadow hover:text-rose-700"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  );
+}
+
+function StepPhotoEditor({ step, target, index, onAddFiles, onRemovePhoto, onRemoveFile, onFileError }) {
+  const stepLabel = target === 'main' ? `kroku ${index + 1}` : `kroku prílohy ${index + 1}`;
+
+  return (
+    <div className="space-y-2 pl-8">
+      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-within:ring-2 focus-within:ring-amber-500">
+        <Camera className="h-4 w-4" />
+        <span>Pridať fotografie</span>
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          multiple
+          aria-label={`Pridať fotografie ku ${stepLabel}`}
+          className="sr-only"
+          onChange={(e) => {
+            const files = Array.from(e.target.files || []);
+            e.target.value = '';
+            if (!files.length) return;
+            if (files.some((file) => !IMAGE_TYPES.includes(file.type) || file.size === 0 || file.size > MAX_IMAGE_SIZE)) {
+              onFileError('Vyberte iba obrázky JPG, PNG alebo WebP, každý najviac 5 MB.');
+              return;
+            }
+            onFileError('');
+            onAddFiles(files);
+          }}
+        />
+      </label>
+      <p className="text-xs text-slate-500">JPG, PNG alebo WebP do 5 MB. Fotografie sa nahrajú pri uložení receptu.</p>
+      {step.fileError && (
+        <div className="text-xs font-medium text-rose-700">
+          <p role="alert">{step.fileError}</p>
+          <button type="button" onClick={() => onFileError('')} className="mt-1 underline">
+            Zrušiť neplatný výber
+          </button>
+        </div>
+      )}
+      {((step.photos || []).length > 0 || (step.pendingFiles || []).length > 0) && (
+        <div className="flex flex-wrap gap-2">
+          {(step.photos || []).map((url, photoIndex) => (
+            <StepPhotoPreview
+              key={`${url}-${photoIndex}`}
+              url={url}
+              label={`fotografiu ${photoIndex + 1} ${stepLabel}`}
+              onRemove={() => onRemovePhoto(photoIndex)}
+            />
+          ))}
+          {(step.pendingFiles || []).map(({ id, file }) => (
+            <StepPhotoPreview
+              key={id}
+              file={file}
+              label={`fotografiu ${file.name} ${stepLabel}`}
+              onRemove={() => onRemoveFile(id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [recipes, setRecipes] = useState([]);
   const [isLoadingRecipes, setIsLoadingRecipes] = useState(true);
@@ -1303,6 +1395,8 @@ export default function App() {
   const [formCoverImage, setFormCoverImage] = useState('');
   const [formCoverFile, setFormCoverFile] = useState(null);
   const [formCoverFileError, setFormCoverFileError] = useState('');
+  const [formCoverFilePreview, setFormCoverFilePreview] = useState('');
+  const [coverPreviewError, setCoverPreviewError] = useState(false);
   const [isSavingRecipe, setIsSavingRecipe] = useState(false);
   const [formIsWeekly, setFormIsWeekly] = useState(false);
   const [formFilterTags, setFormFilterTags] = useState([]);
@@ -1326,6 +1420,21 @@ export default function App() {
   // Automatický výpočet sezónnej témy podľa aktuálneho dátumu
   const activeSeasonId = useMemo(() => detectSeasonTheme(new Date()), []);
   const activeSeason = SEASON_THEMES[activeSeasonId] || SEASON_THEMES.winter;
+
+  useEffect(() => {
+    setCoverPreviewError(false);
+    if (!editorOpen || !formCoverFile) {
+      setFormCoverFilePreview('');
+      return;
+    }
+    const preview = URL.createObjectURL(formCoverFile);
+    setFormCoverFilePreview(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [editorOpen, formCoverFile]);
+
+  useEffect(() => {
+    setCoverPreviewError(false);
+  }, [formCoverImage]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -1779,6 +1888,16 @@ export default function App() {
       setFormError(formCoverFileError);
       return;
     }
+    if ([...formMainSteps, ...formSideSteps].some((step) => step.fileError)) {
+      setFormError('Opravte alebo zrušte neplatný výber fotografie pri kroku.');
+      return;
+    }
+    if ([...formMainSteps, ...formSideSteps].some((step) =>
+      !step.text?.trim() && ((step.photos || []).length || (step.pendingFiles || []).length)
+    )) {
+      setFormError('Ku kroku s fotografiou doplňte aj popis postupu.');
+      return;
+    }
 
     const cleanedMainIngs = formMainIngredients
       .filter((i) => i.name && i.name.trim() !== '')
@@ -1803,7 +1922,8 @@ export default function App() {
       .map((s, idx) => ({
         id: s.id || `step-m-${idx}-${Date.now()}`,
         text: s.text.trim(),
-        photos: Array.isArray(s.photos) ? s.photos.filter(Boolean) : []
+        photos: Array.isArray(s.photos) ? s.photos.filter(Boolean) : [],
+        pendingFiles: s.pendingFiles || []
       }));
 
     const cleanedSideSteps = formSideSteps
@@ -1811,7 +1931,8 @@ export default function App() {
       .map((s, idx) => ({
         id: s.id || `step-s-${idx}-${Date.now()}`,
         text: s.text.trim(),
-        photos: Array.isArray(s.photos) ? s.photos.filter(Boolean) : []
+        photos: Array.isArray(s.photos) ? s.photos.filter(Boolean) : [],
+        pendingFiles: s.pendingFiles || []
       }));
 
     const computedTags =
@@ -1872,20 +1993,15 @@ export default function App() {
     setFormError('');
     setIsSavingRecipe(true);
     setIsSyncingDb(true);
-    let uploadedPath = null;
+    let uploadedPaths = [];
+    let upsertStarted = false;
     try {
-      if (formCoverFile) {
-        const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[formCoverFile.type];
-        uploadedPath = `${crypto.randomUUID()}.${extension}`;
-        const { error } = await supabase.storage.from(IMAGE_BUCKET).upload(uploadedPath, formCoverFile, {
-          contentType: formCoverFile.type
-        });
-        if (error) {
-          uploadedPath = null;
-          throw error;
-        }
-        recipePayload.coverImage = supabase.storage.from(IMAGE_BUCKET).getPublicUrl(uploadedPath).data.publicUrl;
-      }
+      const uploaded = await uploadRecipeImages(
+        supabase.storage.from(IMAGE_BUCKET), formCoverFile, recipePayload.steps
+      );
+      uploadedPaths = uploaded.uploadedPaths;
+      if (uploaded.coverImage) recipePayload.coverImage = uploaded.coverImage;
+      recipePayload.steps = uploaded.steps;
 
       const changedRecipes = [recipePayload];
       if (formIsWeekly) {
@@ -1893,6 +2009,7 @@ export default function App() {
           r.id !== recipePayload.id && recipes.some((old) => old.id === r.id && old.isRecipeOfTheWeek)
         ));
       }
+      upsertStarted = true;
       const { error } = await supabase.from('recipes')
         .upsert(changedRecipes.map(mapRecipeToDbRow), { onConflict: 'id' });
       if (error) throw error;
@@ -1906,11 +2023,13 @@ export default function App() {
       showToast(editingRecipeId ? 'Recept bol aktualizovaný.' : 'Nový recept bol uložený.');
     } catch (err) {
       console.error('Supabase save error:', err);
-      if (uploadedPath) {
-        const { error: cleanupError } = await supabase.storage.from(IMAGE_BUCKET).remove([uploadedPath]);
-        if (cleanupError) console.error('Nepodarilo sa odstrániť nenaviazaný obrázok:', cleanupError);
-      }
-      setFormError(`Recept sa nepodarilo uložiť: ${err?.message || 'Chyba Supabase'}`);
+      const message = upsertStarted
+        ? 'Uloženie sa nepodarilo overiť. Pred ďalším pokusom skontrolujte recept v zozname.'
+        : 'Recept sa nepodarilo uložiť.';
+      const storageWarning = upsertStarted && uploadedPaths.length
+        ? ' Nahrané obrázky mohli zostať v Storage.'
+        : '';
+      setFormError(`${message} ${err?.message || 'Chyba Supabase'}${storageWarning}`);
     } finally {
       setIsSavingRecipe(false);
       setIsSyncingDb(false);
@@ -2030,15 +2149,24 @@ export default function App() {
     }
   };
 
-  const addStepPhoto = (target, id, photoUrl) => {
-    const cleanUrl = photoUrl.trim();
-    if (!cleanUrl) return;
+  const addStepFiles = (target, id, files) => {
+    const newFiles = files.map((file) => ({ id: crypto.randomUUID(), file }));
     const updater = (list) =>
       list.map((step) =>
         step.id === id
-          ? { ...step, photos: [...(step.photos || []), cleanUrl] }
+          ? { ...step, pendingFiles: [...(step.pendingFiles || []), ...newFiles] }
           : step
       );
+    if (target === 'main') {
+      setFormMainSteps(updater);
+    } else {
+      setFormSideSteps(updater);
+    }
+  };
+
+  const setStepFileError = (target, id, fileError) => {
+    const updater = (list) =>
+      list.map((step) => step.id === id ? { ...step, fileError } : step);
     if (target === 'main') {
       setFormMainSteps(updater);
     } else {
@@ -2054,6 +2182,20 @@ export default function App() {
               ...step,
               photos: (step.photos || []).filter((_, idx) => idx !== photoIndex)
             }
+          : step
+      );
+    if (target === 'main') {
+      setFormMainSteps(updater);
+    } else {
+      setFormSideSteps(updater);
+    }
+  };
+
+  const removeStepFile = (target, stepId, fileId) => {
+    const updater = (list) =>
+      list.map((step) =>
+        step.id === stepId
+          ? { ...step, pendingFiles: (step.pendingFiles || []).filter((item) => item.id !== fileId) }
           : step
       );
     if (target === 'main') {
@@ -3067,6 +3209,7 @@ export default function App() {
                 </div>
               )}
 
+              <fieldset disabled={isSavingRecipe} className="space-y-6">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700">
@@ -3150,67 +3293,115 @@ export default function App() {
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label htmlFor="cover-image-url" className="block text-xs font-semibold text-slate-700">
-                    URL hlavného obrázka
-                  </label>
-                  <input
-                    id="cover-image-url"
-                    type="text"
-                    value={formCoverImage}
-                    onChange={(e) => {
-                      setFormCoverImage(e.target.value);
-                      setFormCoverFile(null);
-                      setFormCoverFileError('');
-                    }}
-                    placeholder="https://..."
-                    className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
-                  />
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-slate-500">Rýchle ukážky:</span>
-                    {SAMPLE_IMAGES.map((url, idx) => (
-                      <button
-                        key={url}
-                        type="button"
-                        onClick={() => {
-                          setFormCoverImage(url);
-                          setFormCoverFile(null);
-                          setFormCoverFileError('');
-                        }}
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                      >
-                        Foto #{idx + 1}
-                      </button>
-                    ))}
+                <section className="rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:col-span-2">
+                  <h3 className="text-sm font-bold text-slate-900">Hlavný obrázok</h3>
+                  <p className="mt-1 text-xs text-slate-500">Fotografia, ktorá sa zobrazí pri recepte.</p>
+                  <div className="mt-4 flex flex-col gap-4 sm:flex-row">
+                    <div className="flex h-36 w-full shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-200 sm:w-48">
+                      {(formCoverFile ? formCoverFilePreview : formCoverImage.trim()) && !coverPreviewError ? (
+                        <img
+                          src={formCoverFile ? formCoverFilePreview : formCoverImage.trim()}
+                          alt="Náhľad hlavného obrázka receptu"
+                          onError={() => setCoverPreviewError(true)}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="px-3 text-center text-xs text-slate-500">
+                          <ImageIcon className="mx-auto mb-2 h-7 w-7" />
+                          {coverPreviewError ? 'Náhľad sa nepodarilo načítať.' : 'Použije sa predvolený obrázok'}
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600 focus-within:ring-2 focus-within:ring-amber-700 focus-within:ring-offset-2">
+                        <Upload className="h-4 w-4" />
+                        <span>Vybrať fotografiu</span>
+                        <input
+                          id="cover-image-file"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE_SIZE || file.size === 0) {
+                              setFormCoverFile(null);
+                              const message = 'Vyberte obrázok JPG, PNG alebo WebP s veľkosťou najviac 5 MB.';
+                              setFormCoverFileError(message);
+                              setFormError(message);
+                              return;
+                            }
+                            setFormError('');
+                            setFormCoverFileError('');
+                            setFormCoverFile(file);
+                          }}
+                          className="sr-only"
+                        />
+                      </label>
+                      <p className="mt-2 text-xs text-slate-500">JPG, PNG alebo WebP, najviac 5 MB. Súbor sa nahrá pri uložení receptu.</p>
+                      {(formCoverFile || formCoverFileError) && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-700">
+                          {formCoverFile && <span className="break-all">Vybrané: {formCoverFile.name}</span>}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormCoverFile(null);
+                              if (formCoverFileError) setFormError('');
+                              setFormCoverFileError('');
+                            }}
+                            className="font-semibold text-rose-700 hover:underline"
+                          >
+                            Zrušiť výber
+                          </button>
+                        </div>
+                      )}
+                      {formCoverFileError && (
+                        <p role="alert" className="mt-2 text-xs font-medium text-rose-700">{formCoverFileError}</p>
+                      )}
+                    </div>
                   </div>
-                  <label htmlFor="cover-image-file" className="mt-4 block text-xs font-semibold text-slate-700">
-                    Alebo nahrať hlavný obrázok
-                  </label>
-                  <input
-                    id="cover-image-file"
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!file) return;
-                      if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE_SIZE || file.size === 0) {
+                  <details className="mt-4 border-t border-slate-200 pt-3">
+                    <summary className="cursor-pointer text-sm font-semibold text-slate-700">Použiť odkaz alebo ukážkový obrázok</summary>
+                    <label htmlFor="cover-image-url" className="mt-3 block text-xs font-semibold text-slate-700">
+                      Odkaz na obrázok
+                    </label>
+                    <input
+                      id="cover-image-url"
+                      type="text"
+                      value={formCoverImage}
+                      onChange={(e) => {
+                        setFormCoverImage(e.target.value);
                         setFormCoverFile(null);
-                        const message = 'Vyberte obrázok JPG, PNG alebo WebP s veľkosťou najviac 5 MB.';
-                        setFormCoverFileError(message);
-                        setFormError(message);
-                        return;
-                      }
-                      setFormError('');
-                      setFormCoverFileError('');
-                      setFormCoverFile(file);
-                    }}
-                    className="mt-1 block w-full text-sm text-slate-700"
-                  />
-                  <p className="mt-1 text-xs text-slate-500">
-                    {formCoverFile ? `Vybraný súbor: ${formCoverFile.name}` : 'JPG, PNG alebo WebP, najviac 5 MB. Obrázok sa nahrá pri uložení receptu.'}
-                  </p>
-                </div>
+                        if (formCoverFileError) setFormError('');
+                        setFormCoverFileError('');
+                      }}
+                      placeholder="https://..."
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                    />
+                    {formCoverFile && (
+                      <p className="mt-1 text-xs text-slate-500">Zmenou odkazu zrušíte výber súboru.</p>
+                    )}
+                    <p className="mt-3 text-xs text-slate-500">Alebo vyberte ukážkový obrázok:</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {SAMPLE_IMAGES.map((url, idx) => (
+                        <button
+                          key={url}
+                          type="button"
+                          aria-label={`Použiť ukážkový obrázok ${idx + 1}`}
+                          onClick={() => {
+                            setFormCoverImage(url);
+                            setFormCoverFile(null);
+                            if (formCoverFileError) setFormError('');
+                            setFormCoverFileError('');
+                          }}
+                          className="h-14 w-20 overflow-hidden rounded-lg border border-slate-300 hover:ring-2 hover:ring-amber-500 focus-visible:ring-2 focus-visible:ring-amber-500"
+                        >
+                          <img src={url} alt="" className="h-full w-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                </section>
 
                 <div className="sm:col-span-2">
                   <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
@@ -3425,31 +3616,15 @@ export default function App() {
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pl-8">
-                      <button
-                        type="button"
-                        onClick={() => addStepPhoto('main', step.id, SAMPLE_IMAGES[idx % SAMPLE_IMAGES.length])}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
-                      >
-                        <Camera className="h-3.5 w-3.5" />
-                        <span>Pridať ukážkové foto</span>
-                      </button>
-                      {(step.photos || []).map((pUrl, pIdx) => (
-                        <span
-                          key={pIdx}
-                          className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900"
-                        >
-                          Foto {pIdx + 1}
-                          <button
-                            type="button"
-                            onClick={() => removeStepPhoto('main', step.id, pIdx)}
-                            className="text-amber-700 hover:text-rose-600"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
+                    <StepPhotoEditor
+                      step={step}
+                      target="main"
+                      index={idx}
+                      onAddFiles={(files) => addStepFiles('main', step.id, files)}
+                      onRemovePhoto={(photoIndex) => removeStepPhoto('main', step.id, photoIndex)}
+                      onRemoveFile={(fileId) => removeStepFile('main', step.id, fileId)}
+                      onFileError={(message) => setStepFileError('main', step.id, message)}
+                    />
                   </div>
                 ))}
               </div>
@@ -3471,24 +3646,35 @@ export default function App() {
                 </div>
 
                 {formSideSteps.map((step, idx) => (
-                  <div key={step.id} className="flex items-start gap-2 rounded-xl bg-slate-50 p-3">
-                    <span className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-600 text-xs font-bold text-white">
-                      {idx + 1}
-                    </span>
-                    <textarea
-                      rows={2}
-                      value={step.text}
-                      onChange={(e) => updateStepText('side', step.id, e.target.value)}
-                      placeholder={`Postup prílohy ${idx + 1}...`}
-                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                  <div key={step.id} className="space-y-2 rounded-xl bg-slate-50 p-3">
+                    <div className="flex items-start gap-2">
+                      <span className="mt-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-600 text-xs font-bold text-white">
+                        {idx + 1}
+                      </span>
+                      <textarea
+                        rows={2}
+                        value={step.text}
+                        onChange={(e) => updateStepText('side', step.id, e.target.value)}
+                        placeholder={`Postup prílohy ${idx + 1}...`}
+                        className="flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm focus:border-amber-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeStepRow('side', step.id)}
+                        className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <StepPhotoEditor
+                      step={step}
+                      target="side"
+                      index={idx}
+                      onAddFiles={(files) => addStepFiles('side', step.id, files)}
+                      onRemovePhoto={(photoIndex) => removeStepPhoto('side', step.id, photoIndex)}
+                      onRemoveFile={(fileId) => removeStepFile('side', step.id, fileId)}
+                      onFileError={(message) => setStepFileError('side', step.id, message)}
                     />
-                    <button
-                      type="button"
-                      onClick={() => removeStepRow('side', step.id)}
-                      className="rounded-lg p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
                   </div>
                 ))}
               </div>
@@ -3510,6 +3696,7 @@ export default function App() {
                   {isSavingRecipe ? 'Ukladanie...' : editingRecipeId ? 'Uložiť zmeny' : 'Uložiť recept'}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>
