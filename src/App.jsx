@@ -756,7 +756,7 @@ const INITIAL_RECIPES = [
     isRecipeOfTheWeek: false,
     createdAt: '2026-11-29T16:10:00Z',
     description: 'Vrstvené talianske cestoviny s pomaly vareným hovädzím ragú, krémovým maslovým bešamelom, mozzarellou a parmezánom.',
-    coverImage: 'https://images.unsplash.com/photo-1574894709920-11b28e7367e3?auto=format&fit=crop&w=1200&q=80',
+    coverImage: 'https://images.unsplash.com/photo-1709429790175-b02bb1b19207?auto=format&fit=crop&w=1200&q=80',
     filterTags: ['cestoviny', 'hovadzie', 'paradajky', 'paradajkovy_zaklad', 'syr_tvaroh', 'mlieko_maslo', 'muka_pecivo', 'zelenina'],
     ingredients: {
       main: [
@@ -804,7 +804,7 @@ const INITIAL_RECIPES = [
     isRecipeOfTheWeek: false,
     createdAt: '2026-11-28T17:45:00Z',
     description: 'Talianska klasika bez jedinej kvapky smotany. Dokonalú krémovosť vytvoria čerstvé žĺtky, parmezán, chrumkavá slaninka a voda z cestovín.',
-    coverImage: 'https://images.unsplash.com/photo-1612874742237-6526221588e3?auto=format&fit=crop&w=1200&q=80',
+    coverImage: 'https://images.unsplash.com/photo-1764586119076-61711e8ed25a?auto=format&fit=crop&w=1200&q=80',
     filterTags: ['cestoviny', 'bravcove', 'vajcia', 'syr_tvaroh'],
     ingredients: {
       main: [
@@ -895,7 +895,7 @@ const INITIAL_RECIPES = [
     isRecipeOfTheWeek: false,
     createdAt: '2026-11-26T09:00:00Z',
     description: 'Tenké, vláčne palacinky, ktoré sa netrhajú – naplnené sladkým tvarohom, domácim marhuľovým džemom alebo nutellou.',
-    coverImage: 'https://images.unsplash.com/photo-1567620905732-2d1ec7ab7445?auto=format&fit=crop&w=1200&q=80',
+    coverImage: 'https://images.unsplash.com/photo-1771250248306-3da13dac0a50?auto=format&fit=crop&w=1200&q=80',
     filterTags: ['muka_pecivo', 'vajcia', 'mlieko_maslo', 'syr_tvaroh'],
     ingredients: {
       main: [
@@ -944,7 +944,7 @@ const INITIAL_RECIPES = [
     isRecipeOfTheWeek: false,
     createdAt: '2026-11-25T15:30:00Z',
     description: 'Obľúbený hrnčekový koláč s vanilkovým pudingom zapečeným priamo v kakaovom ceste a sviežou kyslou smotanou navrchu.',
-    coverImage: 'https://images.unsplash.com/photo-1578985545062-69928b1d9587?auto=format&fit=crop&w=1200&q=80',
+    coverImage: 'https://images.unsplash.com/photo-1603983712146-c6e594563c70?auto=format&fit=crop&w=1200&q=80',
     filterTags: ['muka_pecivo', 'vajcia', 'mlieko_maslo', 'smotana'],
     ingredients: {
       main: [
@@ -986,7 +986,7 @@ const INITIAL_RECIPES = [
     isRecipeOfTheWeek: false,
     createdAt: '2026-11-24T11:00:00Z',
     description: 'Číry, zlatistý vývar z koreňovej zeleniny, póru, cibule v šupke a byliniek, podávaný s domácimi rezancami.',
-    coverImage: 'https://images.unsplash.com/photo-1547592166-23ac45744acd?auto=format&fit=crop&w=1200&q=80',
+    coverImage: 'https://images.unsplash.com/photo-1470324161839-ce2bb6fa6bc3?auto=format&fit=crop&w=1200&q=80',
     filterTags: ['zelenina', 'cestoviny', 'mlieko_maslo'],
     ingredients: {
       main: [
@@ -1817,6 +1817,13 @@ export default function App() {
       setShowAdminLogin(true);
       return;
     }
+
+    const recipe = recipes.find((r) => r.id === recipeId);
+    if (!recipe) {
+      showToast('Recept sa nenašiel.');
+      return;
+    }
+    if (!window.confirm(`Naozaj chcete zmazať recept „${recipe.title}“?`)) return;
 
     setRecipes((prev) => prev.filter((r) => r.id !== recipeId));
     if (selectedRecipeId === recipeId) {
