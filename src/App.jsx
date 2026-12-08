@@ -1246,6 +1246,9 @@ function mapRecipeToDbRow(recipe) {
 
 const STORAGE_KEY = 'moja_kucharka_recipes_v1';
 const LIKED_KEY = 'moja_kucharka_liked_v1';
+const IMAGE_BUCKET = 'recipe-images';
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 
 export default function App() {
   const [recipes, setRecipes] = useState([]);
@@ -1274,9 +1277,12 @@ export default function App() {
   const [sortBy, setSortBy] = useState('newest');
 
   const [isAdmin, setIsAdmin] = useState(false);
+  const [adminUser, setAdminUser] = useState(null);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
+  const [adminEmailInput, setAdminEmailInput] = useState('');
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [adminLoginError, setAdminLoginError] = useState('');
+  const [isAdminLoginBusy, setIsAdminLoginBusy] = useState(false);
 
   const [selectedRecipeId, setSelectedRecipeId] = useState(
     () => window.history.state?.recipeAppNavigation?.recipeId ?? null
@@ -1295,6 +1301,9 @@ export default function App() {
   const [formServings, setFormServings] = useState(4);
   const [formDescription, setFormDescription] = useState('');
   const [formCoverImage, setFormCoverImage] = useState('');
+  const [formCoverFile, setFormCoverFile] = useState(null);
+  const [formCoverFileError, setFormCoverFileError] = useState('');
+  const [isSavingRecipe, setIsSavingRecipe] = useState(false);
   const [formIsWeekly, setFormIsWeekly] = useState(false);
   const [formFilterTags, setFormFilterTags] = useState([]);
 
@@ -1317,6 +1326,44 @@ export default function App() {
   // Automatický výpočet sezónnej témy podľa aktuálneho dátumu
   const activeSeasonId = useMemo(() => detectSeasonTheme(new Date()), []);
   const activeSeason = SEASON_THEMES[activeSeasonId] || SEASON_THEMES.winter;
+
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setAdminUser(session?.user || null);
+    });
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) {
+        console.error('Chyba pri načítaní prihlásenia:', error);
+        setAdminLoginError('Nepodarilo sa overiť prihlásenie.');
+      } else {
+        setAdminUser(data.session?.user || null);
+      }
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setIsAdmin(false);
+    if (!adminUser || !supabase) return;
+    supabase.from('recipe_admins').select('user_id').eq('user_id', adminUser.id).maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          console.error('Chyba pri overení správcu:', error);
+          setAdminLoginError('Nepodarilo sa overiť oprávnenie správcu.');
+        } else {
+          setIsAdmin(Boolean(data));
+        }
+      });
+    return () => { active = false; };
+  }, [adminUser]);
 
   useEffect(() => {
     if (!window.history.state?.recipeAppNavigation) {
@@ -1556,28 +1603,69 @@ export default function App() {
 
     if (isSupabaseConfigured && supabase) {
       try {
-        const { error } = await supabase
-          .from('recipes')
-          .update({ likes: nextLikes })
-          .eq('id', recipeId);
+        const { data, error } = await supabase.rpc('change_recipe_likes', {
+          recipe_id: recipeId,
+          change_by: delta
+        });
         if (error) throw error;
+        setRecipes((prev) =>
+          prev.map((r) => (r.id === recipeId ? { ...r, likes: data } : r))
+        );
       } catch (err) {
         console.warn('Nepodarilo sa uložiť like do Supabase:', err);
+        setLikedIds((prev) =>
+          alreadyLiked ? [...prev.filter((id) => id !== recipeId), recipeId] : prev.filter((id) => id !== recipeId)
+        );
+        setRecipes((prev) =>
+          prev.map((r) => (r.id === recipeId ? { ...r, likes: currentRecipe?.likes || 0 } : r))
+        );
+        showToast('Hodnotenie sa nepodarilo uložiť.');
       }
     }
   };
 
-  const handleAdminAuthSubmit = (e) => {
+  const handleAdminAuthSubmit = async (e) => {
     e.preventDefault();
-    if (adminPasswordInput === 'kucharka2026' || adminPasswordInput === 'admin') {
-      setIsAdmin(true);
+    if (!supabase) {
+      setAdminLoginError('Supabase nie je nakonfigurovaný.');
+      return;
+    }
+    setIsAdminLoginBusy(true);
+    setAdminLoginError('');
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: adminEmailInput.trim(),
+        password: adminPasswordInput
+      });
+      if (error) throw error;
+      const { data: admin, error: adminError } = await supabase
+        .from('recipe_admins').select('user_id').eq('user_id', data.user.id).maybeSingle();
+      if (adminError || !admin) {
+        const { error: signOutError } = await supabase.auth.signOut();
+        if (signOutError) console.error('Odhlásenie zlyhalo:', signOutError);
+        if (adminError) throw adminError;
+        throw new Error('Tento účet nemá oprávnenie správcu.');
+      }
       setShowAdminLogin(false);
       setAdminPasswordInput('');
-      setAdminLoginError('');
       showToast('Admin režim aktivovaný.');
-    } else {
-      setAdminLoginError('Nesprávne heslo. Skúste "kucharka2026" alebo "admin".');
+    } catch (err) {
+      console.error('Admin prihlásenie zlyhalo:', err);
+      setAdminLoginError(err.message || 'Prihlásenie sa nepodarilo.');
+    } finally {
+      setIsAdminLoginBusy(false);
     }
+  };
+
+  const handleAdminSignOut = async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      console.error('Odhlásenie zlyhalo:', error);
+      showToast('Odhlásenie sa nepodarilo.');
+      return;
+    }
+    setEditorOpen(false);
+    showToast('Admin režim bol vypnutý.');
   };
 
   const openNewRecipeEditor = () => {
@@ -1593,6 +1681,8 @@ export default function App() {
     setFormServings(4);
     setFormDescription('');
     setFormCoverImage('');
+    setFormCoverFile(null);
+    setFormCoverFileError('');
     setFormIsWeekly(false);
     setFormFilterTags([]);
     setFormMainIngredients([{ id: `ing-${Date.now()}`, amount: 500, unit: 'g', name: '' }]);
@@ -1631,6 +1721,8 @@ export default function App() {
     setFormServings(recipe.servings || 4);
     setFormDescription(recipe.description || '');
     setFormCoverImage(recipe.coverImage || '');
+    setFormCoverFile(null);
+    setFormCoverFileError('');
     setFormIsWeekly(Boolean(recipe.isRecipeOfTheWeek));
     setFormFilterTags(
       recipe.filterTags && recipe.filterTags.length > 0
@@ -1678,8 +1770,13 @@ export default function App() {
 
   const handleSaveRecipe = async (e) => {
     e.preventDefault();
+    if (!isAdmin || !supabase || isSavingRecipe) return;
     if (!formTitle.trim()) {
       setFormError('Prosím, zadajte názov receptu.');
+      return;
+    }
+    if (formCoverFileError) {
+      setFormError(formCoverFileError);
       return;
     }
 
@@ -1772,43 +1869,51 @@ export default function App() {
       ];
     }
 
-    setRecipes(updatedRecipes);
-    setEditorOpen(false);
-    navigateTo(activeTab, recipePayload);
-    setDetailServings(recipePayload.servings);
-
-    if (isSupabaseConfigured && supabase) {
-      setIsSyncingDb(true);
-      try {
-        if (formIsWeekly) {
-          await supabase
-            .from('recipes')
-            .update({ is_recipe_of_the_week: false })
-            .neq('id', recipePayload.id);
+    setFormError('');
+    setIsSavingRecipe(true);
+    setIsSyncingDb(true);
+    let uploadedPath = null;
+    try {
+      if (formCoverFile) {
+        const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[formCoverFile.type];
+        uploadedPath = `${crypto.randomUUID()}.${extension}`;
+        const { error } = await supabase.storage.from(IMAGE_BUCKET).upload(uploadedPath, formCoverFile, {
+          contentType: formCoverFile.type
+        });
+        if (error) {
+          uploadedPath = null;
+          throw error;
         }
-
-        const { error } = await supabase
-          .from('recipes')
-          .upsert(mapRecipeToDbRow(recipePayload), { onConflict: 'id' });
-
-        if (error) throw error;
-        setDbStatus('connected');
-        setDbErrorMsg('');
-        showToast(
-          editingRecipeId
-            ? 'Recept bol aktualizovaný v Supabase.'
-            : 'Nový recept bol uložený do Supabase.'
-        );
-      } catch (err) {
-        console.error('Supabase save error:', err);
-        setDbStatus('error');
-        setDbErrorMsg(err?.message || 'Chyba pri ukladaní do Supabase');
-        showToast('Uložené lokálne (chyba synchronizácie so Supabase).');
-      } finally {
-        setIsSyncingDb(false);
+        recipePayload.coverImage = supabase.storage.from(IMAGE_BUCKET).getPublicUrl(uploadedPath).data.publicUrl;
       }
-    } else {
-      showToast(editingRecipeId ? 'Recept upravený.' : 'Nový recept pridaný.');
+
+      const changedRecipes = [recipePayload];
+      if (formIsWeekly) {
+        changedRecipes.push(...updatedRecipes.filter((r) =>
+          r.id !== recipePayload.id && recipes.some((old) => old.id === r.id && old.isRecipeOfTheWeek)
+        ));
+      }
+      const { error } = await supabase.from('recipes')
+        .upsert(changedRecipes.map(mapRecipeToDbRow), { onConflict: 'id' });
+      if (error) throw error;
+
+      setRecipes(updatedRecipes);
+      setEditorOpen(false);
+      navigateTo(activeTab, recipePayload);
+      setDetailServings(recipePayload.servings);
+      setDbStatus('connected');
+      setDbErrorMsg('');
+      showToast(editingRecipeId ? 'Recept bol aktualizovaný.' : 'Nový recept bol uložený.');
+    } catch (err) {
+      console.error('Supabase save error:', err);
+      if (uploadedPath) {
+        const { error: cleanupError } = await supabase.storage.from(IMAGE_BUCKET).remove([uploadedPath]);
+        if (cleanupError) console.error('Nepodarilo sa odstrániť nenaviazaný obrázok:', cleanupError);
+      }
+      setFormError(`Recept sa nepodarilo uložiť: ${err?.message || 'Chyba Supabase'}`);
+    } finally {
+      setIsSavingRecipe(false);
+      setIsSyncingDb(false);
     }
   };
 
@@ -1825,16 +1930,14 @@ export default function App() {
     }
     if (!window.confirm(`Naozaj chcete zmazať recept „${recipe.title}“?`)) return;
 
-    setRecipes((prev) => prev.filter((r) => r.id !== recipeId));
-    if (selectedRecipeId === recipeId) {
-      navigateTo(activeTab, null, true);
-    }
-
     if (isSupabaseConfigured && supabase) {
       setIsSyncingDb(true);
       try {
-        const { error } = await supabase.from('recipes').delete().eq('id', recipeId);
+        const { data, error } = await supabase.from('recipes').delete().eq('id', recipeId).select('id');
         if (error) throw error;
+        if (!data.length) throw new Error('Recept sa nepodarilo zmazať alebo na to nemáte oprávnenie.');
+        setRecipes((prev) => prev.filter((r) => r.id !== recipeId));
+        if (selectedRecipeId === recipeId) navigateTo(activeTab, null, true);
         setDbStatus('connected');
         setDbErrorMsg('');
         showToast('Recept bol vymazaný zo Supabase.');
@@ -1842,12 +1945,12 @@ export default function App() {
         console.error('Supabase delete error:', err);
         setDbStatus('error');
         setDbErrorMsg(err?.message || 'Chyba pri mazaní zo Supabase');
-        showToast('Vymazané lokálne (chyba pri mazaní v Supabase).');
+        showToast('Recept sa nepodarilo zmazať.');
       } finally {
         setIsSyncingDb(false);
       }
     } else {
-      showToast('Recept bol vymazaný.');
+      showToast('Supabase nie je nakonfigurovaný.');
     }
   };
 
@@ -2061,10 +2164,7 @@ export default function App() {
             {isAdmin ? (
               <button
                 type="button"
-                onClick={() => {
-                  setIsAdmin(false);
-                  showToast('Admin režim bol vypnutý.');
-                }}
+                onClick={handleAdminSignOut}
                 className="flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900 transition hover:bg-amber-100"
                 title="Odhlásiť sa z admin režimu"
               >
@@ -2880,15 +2980,31 @@ export default function App() {
 
             <form onSubmit={handleAdminAuthSubmit} className="mt-5 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="admin-email" className="block text-xs font-semibold text-slate-700">
+                  E-mail správcu
+                </label>
+                <input
+                  id="admin-email"
+                  type="email"
+                  value={adminEmailInput}
+                  onChange={(e) => setAdminEmailInput(e.target.value)}
+                  autoComplete="username"
+                  required
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                />
+              </div>
+              <div>
+                <label htmlFor="admin-password" className="block text-xs font-semibold text-slate-700">
                   Admin heslo
                 </label>
                 <input
+                  id="admin-password"
                   type="password"
                   value={adminPasswordInput}
                   onChange={(e) => setAdminPasswordInput(e.target.value)}
                   placeholder="Zadajte heslo..."
-                  autoFocus
+                  autoComplete="current-password"
+                  required
                   className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                 />
                 {adminLoginError && (
@@ -2910,9 +3026,10 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600"
+                  disabled={isAdminLoginBusy}
+                  className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600 disabled:opacity-60"
                 >
-                  Prihlásiť sa
+                  {isAdminLoginBusy ? 'Prihlasovanie...' : 'Prihlásiť sa'}
                 </button>
               </div>
             </form>
@@ -2936,6 +3053,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setEditorOpen(false)}
+                disabled={isSavingRecipe}
                 className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
                 <X className="h-5 w-5" />
@@ -3033,13 +3151,18 @@ export default function App() {
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label htmlFor="cover-image-url" className="block text-xs font-semibold text-slate-700">
                     URL hlavného obrázka
                   </label>
                   <input
+                    id="cover-image-url"
                     type="text"
                     value={formCoverImage}
-                    onChange={(e) => setFormCoverImage(e.target.value)}
+                    onChange={(e) => {
+                      setFormCoverImage(e.target.value);
+                      setFormCoverFile(null);
+                      setFormCoverFileError('');
+                    }}
                     placeholder="https://..."
                     className="mt-1 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:border-amber-500 focus:outline-none"
                   />
@@ -3049,13 +3172,44 @@ export default function App() {
                       <button
                         key={url}
                         type="button"
-                        onClick={() => setFormCoverImage(url)}
+                        onClick={() => {
+                          setFormCoverImage(url);
+                          setFormCoverFile(null);
+                          setFormCoverFileError('');
+                        }}
                         className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
                       >
                         Foto #{idx + 1}
                       </button>
                     ))}
                   </div>
+                  <label htmlFor="cover-image-file" className="mt-4 block text-xs font-semibold text-slate-700">
+                    Alebo nahrať hlavný obrázok
+                  </label>
+                  <input
+                    id="cover-image-file"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE_SIZE || file.size === 0) {
+                        setFormCoverFile(null);
+                        const message = 'Vyberte obrázok JPG, PNG alebo WebP s veľkosťou najviac 5 MB.';
+                        setFormCoverFileError(message);
+                        setFormError(message);
+                        return;
+                      }
+                      setFormError('');
+                      setFormCoverFileError('');
+                      setFormCoverFile(file);
+                    }}
+                    className="mt-1 block w-full text-sm text-slate-700"
+                  />
+                  <p className="mt-1 text-xs text-slate-500">
+                    {formCoverFile ? `Vybraný súbor: ${formCoverFile.name}` : 'JPG, PNG alebo WebP, najviac 5 MB. Obrázok sa nahrá pri uložení receptu.'}
+                  </p>
                 </div>
 
                 <div className="sm:col-span-2">
@@ -3343,15 +3497,17 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setEditorOpen(false)}
+                  disabled={isSavingRecipe}
                   className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
                 >
                   Zrušiť
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+                  disabled={isSavingRecipe}
+                  className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
                 >
-                  {editingRecipeId ? 'Uložiť zmeny' : 'Uložiť recept'}
+                  {isSavingRecipe ? 'Ukladanie...' : editingRecipeId ? 'Uložiť zmeny' : 'Uložiť recept'}
                 </button>
               </div>
             </form>

@@ -21,23 +21,8 @@ create table if not exists public.recipes (
 -- Zapnutie Row Level Security (bezpečnostné pravidlá Supabase)
 alter table public.recipes enable row level security;
 
--- Lokálny / vývojový prístup na čítanie a zápis (neskôr si ho upravíš podľa autentifikácie)
+-- Recepty sú verejne čitateľné. Správcovský zápis nastavuje admin-storage.sql.
 create policy "Allow public read recipes"
   on public.recipes
   for select
-  using (true);
-
-create policy "Allow public insert recipes"
-  on public.recipes
-  for insert
-  with check (true);
-
-create policy "Allow public update recipes"
-  on public.recipes
-  for update
-  using (true);
-
-create policy "Allow public delete recipes"
-  on public.recipes
-  for delete
   using (true);
